@@ -1,22 +1,29 @@
-# The Archive
+<div align="center">
+  <img src="assets/the-archive-logo.png" alt="The Archive · 藏经阁 logo" width="220" />
 
-Consult local knowledge with visible sources and citations.
+  <h1>The Archive · 藏经阁</h1>
 
-The Archive is a planned [MindAxis AI](https://github.com/mindaxis-ai) tool for asking questions about your own documents and opening the passages behind an answer.
+  <p>Ask questions about local documents and inspect the source passages.</p>
 
-## Status
+  <p><a href="README_zh.md">中文</a> · <a href="https://github.com/mindaxis-ai/the-archive">GitHub</a></p>
+</div>
 
-Planning. This repository contains the project brief. There is no runnable application or search index yet.
+---
 
-## Proposed workflow
+## Why The Archive
 
-1. **Index a local collection.** Start with a folder of Markdown and plain-text notes. Keep file names and passage locations so the index can point back to the documents.
-2. **Ask a question.** Retrieve relevant passages and show which ones support the answer. If the collection has too little evidence, surface that gap.
-3. **Inspect a citation.** Open a quoted passage in context and see which document it came from. Reindex edited or removed files so results reflect the current collection.
+When an AI answers a question about your documents, you need a way to check where the answer came from. A short quotation may omit a condition, or a passage may belong to an older version of the file. The Archive is designed to let you open the cited material and read it in context.
 
-The first milestone is a local question-and-answer demo over a small folder, with citations that resolve to the original files. Storage, retrieval and model choices will be evaluated against that workflow.
+## What the project plans to do
+
+- **Index a local collection.** Begin with a small folder of documents. Keep file names and passage locations so citations can lead back to the source.
+- **Answer with visible evidence.** Retrieve relevant passages, attach citations and excerpts to the answer, and indicate when the collection offers too little evidence.
+- **Open the original passage.** Let readers inspect the surrounding text and judge whether it supports the answer.
+
+## Project status
+
+The Archive is in planning. The first milestone is a desktop demo that indexes a small local collection, answers a question, and links its citations to the original passages. Documents and indexes are intended to stay on the user’s machine.
 
 ## Related projects
 
-- [Alchemy Furnace](https://github.com/mindaxis-ai/alchemy-furnace) — compose, run, and observe reusable AI Skills.
-- [The Apothecary](https://github.com/mindaxis-ai/the-apothecary) — prepare behaviour datasets, fine-tune local models, and verify what they learned.
+[Alchemy Furnace](https://github.com/mindaxis-ai/alchemy-furnace) configures and runs agent capabilities. [The Apothecary](https://github.com/mindaxis-ai/the-apothecary) prepares behaviour datasets and evaluates fine-tuning experiments.
