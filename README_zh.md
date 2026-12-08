@@ -5,7 +5,7 @@
 
   <p>向本地资料提问，点开引用核对原文。</p>
 
-  <p><a href="README.md">English</a> · <a href="https://github.com/mindaxis-ai/the-archive">GitHub</a></p>
+  <p><a href="README.md">English</a> · <a href="https://mindaxis-ai.pages.dev/the-archive/">官网</a> · <a href="https://github.com/mindaxis-ai/the-archive">GitHub</a></p>
 </div>
 
 ---

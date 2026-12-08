@@ -5,7 +5,7 @@
 
   <p>Ask questions about local documents and inspect the source passages.</p>
 
-  <p><a href="README_zh.md">中文</a> · <a href="https://github.com/mindaxis-ai/the-archive">GitHub</a></p>
+  <p><a href="README_zh.md">中文</a> · <a href="https://mindaxis-ai.pages.dev/the-archive/">Website</a> · <a href="https://github.com/mindaxis-ai/the-archive">GitHub</a></p>
 </div>
 
 ---
