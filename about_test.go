@@ -161,6 +161,34 @@ func TestCheckUpdate(t *testing.T) {
 	if err != nil || !res.Enabled || res.HasUpdate {
 		t.Fatalf("expected latest version: res=%+v err=%v", res, err)
 	}
+
+	// API 403 限流时自动回退到 githubWebBase 的 302 跳转解析
+	origWeb := githubWebBase
+	t.Cleanup(func() { githubWebBase = origWeb })
+	rateLimitedAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer rateLimitedAPI.Close()
+	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mindaxis-ai/the-archive/releases/latest" {
+			http.Redirect(w, r, "/mindaxis-ai/the-archive/releases/tag/v0.4.0", http.StatusFound)
+			return
+		}
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", "54321")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer webSrv.Close()
+	githubAPIBase = rateLimitedAPI.URL
+	githubWebBase = webSrv.URL
+	appVersion = "0.3.0"
+	res, err = a.CheckUpdate()
+	if err != nil || !res.Enabled || !res.HasUpdate || res.LatestVersion != "v0.4.0" || res.AssetSize != 54321 {
+		t.Fatalf("web fallback failed: res=%+v err=%v", res, err)
+	}
 }
 
 func TestDownloadAndVerifyChecksums(t *testing.T) {

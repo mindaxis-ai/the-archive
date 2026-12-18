@@ -24,7 +24,7 @@ import (
 
 // 构建期可通过 -ldflags "-X main.appVersion=... -X main.appCommit=... -X main.appBuildDate=... -X main.updateRepo=..." 注入。
 var (
-	appVersion   = "0.3.0"
+	appVersion   = "0.3.1"
 	appCommit    = ""
 	appBuildDate = ""
 	updateRepo   = "mindaxis-ai/the-archive"
@@ -72,7 +72,10 @@ type UpdateCheckResult struct {
 }
 
 // 可在单元测试中替换为 httptest 服务器地址。
-var githubAPIBase = "https://api.github.com"
+var (
+	githubAPIBase = "https://api.github.com"
+	githubWebBase = "https://github.com"
+)
 
 // updateProgress: 0..100 下载中；110 待重启；-1 错误。
 var (
@@ -214,6 +217,10 @@ func fetchLatestRelease(ctx context.Context) (*ReleaseInfo, error) {
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, fmt.Errorf("仓库 %s 暂未发布任何正式版本", repo)
 	}
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		// 匿名 API 触发限流（常见于共享出口 IP），回退到无 API 配额限制的 releases/latest 跳转解析
+		return fetchLatestReleaseViaWeb(ctx, repo)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub 返回异常状态 HTTP %d", resp.StatusCode)
 	}
@@ -243,6 +250,76 @@ func fetchLatestRelease(ctx context.Context) (*ReleaseInfo, error) {
 			URL:  item.BrowserDownloadURL,
 			Size: item.Size,
 		})
+	}
+	return out, nil
+}
+
+// fetchLatestReleaseViaWeb 通过 github.com/<repo>/releases/latest 的 302 跳转解析最新 tag，
+// 避免在共享出口 IP 下被 api.github.com 60次/小时匿名限流卡住。
+func fetchLatestReleaseViaWeb(ctx context.Context, repo string) (*ReleaseInfo, error) {
+	latestURL := fmt.Sprintf("%s/%s/releases/latest", strings.TrimRight(githubWebBase, "/"), repo)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "TheArchive-Desktop/"+appVersion)
+
+	noRedirect := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := noRedirect.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("检查更新失败，无法连接 GitHub：%w", err)
+	}
+	resp.Body.Close()
+
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode/100 != 3 || !strings.Contains(loc, "/releases/tag/") {
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("仓库 %s 暂未发布任何正式版本", repo)
+		}
+		return nil, fmt.Errorf("GitHub 返回异常状态 HTTP %d", resp.StatusCode)
+	}
+	parts := strings.Split(loc, "/releases/tag/")
+	tag := strings.TrimSpace(strings.Split(parts[len(parts)-1], "?")[0])
+	if tag == "" {
+		return nil, errors.New("无法解析最新版本号")
+	}
+
+	pageURL := loc
+	if strings.HasPrefix(pageURL, "/") {
+		pageURL = strings.TrimRight(githubWebBase, "/") + pageURL
+	}
+	dlBase := fmt.Sprintf("%s/%s/releases/download/%s", strings.TrimRight(githubWebBase, "/"), repo, tag)
+	out := &ReleaseInfo{
+		Version: tag,
+		PageURL: pageURL,
+		Assets: []ReleaseAsset{
+			{Name: "checksums.txt", URL: dlBase + "/checksums.txt"},
+		},
+	}
+	for _, name := range []string{"TheArchive-mac-arm64.zip", "TheArchive-mac-x64.zip", "TheArchive-Setup.exe"} {
+		out.Assets = append(out.Assets, ReleaseAsset{
+			Name: name,
+			URL:  dlBase + "/" + name,
+		})
+	}
+	// 为当前平台资产尝试探测文件大小（失败不影响后续下载）
+	if asset := selectReleaseAsset(out, runtime.GOOS, runtime.GOARCH); asset != nil {
+		headReq, err := http.NewRequestWithContext(ctx, http.MethodHead, asset.URL, nil)
+		if err == nil {
+			headReq.Header.Set("User-Agent", "TheArchive-Desktop/"+appVersion)
+			headClient := &http.Client{Timeout: 10 * time.Second}
+			if hResp, err := headClient.Do(headReq); err == nil {
+				if hResp.StatusCode == http.StatusOK && hResp.ContentLength > 0 {
+					asset.Size = hResp.ContentLength
+				}
+				hResp.Body.Close()
+			}
+		}
 	}
 	return out, nil
 }
