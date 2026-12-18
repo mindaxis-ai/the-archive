@@ -10,6 +10,8 @@
 
 ---
 
+[Desktop preview · Setup and providers (中文)](docs/quickstart.zh.md)
+
 ## Why The Archive
 
 When an AI answers a question about your documents, you need a way to check where the answer came from. A short quotation may omit a condition, or a passage may belong to an older version of the file. The Archive is designed to let you open the cited material and read it in context.
@@ -22,7 +24,7 @@ When an AI answers a question about your documents, you need a way to check wher
 
 ## Project status
 
-The Archive is in planning. The first milestone is a desktop demo that indexes a small local collection, answers a question, and links its citations to the original passages. Documents and indexes are intended to stay on the user’s machine.
+The desktop preview supports local indexing, hybrid retrieval and source navigation. Optional model answers and a read-only MCP bridge to Alchemy Furnace are available in the preview.
 
 ## Related projects
 

@@ -1,0 +1,6 @@
+.local/
+node_modules/
+web/dist/
+build/bin/
+.DS_Store
+web/wailsjs/
