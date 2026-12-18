@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -142,18 +141,17 @@ func (a *App) Index(id int, c Config) (int, error) {
 		if e != nil {
 			return done, e
 		}
+		tbl, e := a.ensureVecTable(c.key(), len(vecs[0]))
+		if e != nil {
+			return done, e
+		}
 		tx, e := a.db.Begin()
 		if e != nil {
 			return done, e
 		}
-		for i, b := range batch {
-			buf := new(bytes.Buffer)
-			binary.Write(buf, binary.LittleEndian, vecs[i])
-			_, e = tx.Exec("INSERT OR REPLACE INTO vectors(block,model,vec) VALUES(?,?,?)", b.ID, c.key(), buf.Bytes())
-			if e != nil {
-				tx.Rollback()
-				return done, e
-			}
+		if e = a.upsertVecBatch(tx, tbl, c.key(), batch, vecs); e != nil {
+			tx.Rollback()
+			return done, e
 		}
 		if e = tx.Commit(); e != nil {
 			return done, e
@@ -222,34 +220,7 @@ func (a *App) dense(ctx context.Context, q string, scope int, c Config) ([]Hit, 
 	if e != nil {
 		return nil, e
 	}
-	v := vs[0]
-	rows, e := a.db.Query("SELECT "+columns+",v.vec"+from, c.key(), scope, scope)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	var out []Hit
-	for rows.Next() {
-		var h Hit
-		var buf []byte
-		if e = readBlock(rows, &h.Block, &buf); e != nil {
-			return nil, e
-		}
-		if len(buf) != len(v)*4 {
-			return nil, errors.New("模型维度已变化，请更换模型标识后重新索引")
-		}
-		for i, x := range v {
-			h.Similarity += float64(x) * float64(math.Float32frombits(binary.LittleEndian.Uint32(buf[4*i:])))
-		}
-		out = append(out, h)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Similarity == out[j].Similarity {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].Similarity > out[j].Similarity
-	})
-	return out[:min(len(out), 40)], rows.Err()
+	return a.searchVecKNN(ctx, c.key(), scope, vs[0], 40)
 }
 func fuse(lex, dense []Hit) []Hit {
 	byID := map[int]Hit{}

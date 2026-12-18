@@ -2,7 +2,10 @@ module github.com/mindaxis-ai/the-archive
 
 go 1.25.0
 
-require github.com/wailsapp/wails/v2 v2.14.0
+require (
+	github.com/asg017/sqlite-vec-go-bindings v0.1.6
+	github.com/wailsapp/wails/v2 v2.14.0
+)
 
 require (
 	github.com/google/jsonschema-go v0.4.3 // indirect

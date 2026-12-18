@@ -22,9 +22,58 @@ When an AI answers a question about your documents, you need a way to check wher
 - **Answer with visible evidence.** Retrieve relevant passages, attach citations and excerpts to the answer, and indicate when the collection offers too little evidence.
 - **Open the original passage.** Let readers inspect the surrounding text and judge whether it supports the answer.
 
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph UI["Desktop UI (Wails 2 · React 19 · TypeScript)"]
+        Lib["Library & Reader (Version Snapshots)"]
+        QA["Hybrid Search & Grounded Q&A"]
+        Cfg["Model Settings · MCP Pairing · About & Updates"]
+    end
+
+    subgraph Core["Go Core (Wails Bindings)"]
+        Parser["Parser & Chunker (MD / TXT / PDF)"]
+        Retriever["Hybrid Retrieval (BM25 + sqlite-vec KNN + RRF)"]
+        Answerer["Grounded Q&A & Citation Verifier"]
+        MCP["Read-Only MCP Bridge (127.0.0.1)"]
+        Updater["Auto-Updater (GitHub Releases + SHA256)"]
+    end
+
+    subgraph DB["Local Single-File Storage (library.sqlite)"]
+        Docs["docs & blocks (Versioned Passages)"]
+        FTS["words (SQLite FTS5 BM25)"]
+        Vec["vec0 (sqlite-vec Cosine KNN)"]
+    end
+
+    subgraph Ext["Optional External Integrations (Off by Default)"]
+        Models["LM Studio / Aliyun Bailian (Embed · Rerank · Chat)"]
+        Furnace["Alchemy Furnace (archive_search · archive_read)"]
+        GH["GitHub Releases"]
+    end
+
+    Lib --> Parser
+    QA --> Retriever
+    QA --> Answerer
+    Cfg --> MCP
+    Cfg --> Updater
+
+    Parser --> Docs
+    Parser --> FTS
+    Retriever --> FTS
+    Retriever --> Vec
+    Retriever --> Docs
+    Answerer --> Retriever
+
+    Retriever -. "Opt-in" .-> Models
+    Answerer -. "Opt-in" .-> Models
+    MCP -. "Loopback + Bearer Token" .-> Furnace
+    Updater -. "On Demand" .-> GH
+```
+
 ## Project status
 
-The desktop preview supports local indexing, hybrid retrieval and source navigation. Optional model answers and a read-only MCP bridge to Alchemy Furnace are available in the preview.
+The desktop preview runs as a local Wails 2 app backed by a single SQLite database (`library.sqlite`) with **SQLite FTS5** full-text search and **sqlite-vec** embedded vector KNN indexing. It supports hybrid retrieval, versioned source navigation, grounded Q&A with citations, a read-only MCP bridge to Alchemy Furnace, and an About panel with GitHub Releases update checks and auto-updates. External models and MCP sharing are off by default.
 
 ## Related projects
 

@@ -2,6 +2,7 @@ import React,{useState as state,useEffect as effect} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Search,Library,Settings2,FileText,Plus,ArrowRight,Trash2,RefreshCw,Layers,ChevronRight,X,BookOpen,FolderOpen,Check,Database,Copy,FlaskConical,ShieldCheck} from 'lucide-react'
 import {PairDialog,type Pair} from './pairing'
+import {AboutDialog,type VersionInfo,type UpdateCheckResult} from './about'
 import './style.css'
 type Doc={ID:number;Name:string;Kind:string;Version:number;Count:number;Ready:number;Date:string;Note:string}
 type Block={ID:number;Doc:number;Version:number;Seq:number;Title:string;Section:string;Body:string;Page:number;Line:number}
@@ -14,6 +15,11 @@ type Service={
  Pairing:()=>Promise<Pair>
  StartBridge:(id:number)=>Promise<Pair>
  StopBridge:()=>Promise<void>
+ Version:()=>Promise<VersionInfo>
+ OpenExternal:(url:string)=>Promise<void>
+ CheckUpdate:()=>Promise<UpdateCheckResult>
+ ApplyUpdate:()=>Promise<string>
+ UpdateProgress:()=>Promise<number>
  List:(c:Config)=>Promise<Doc[]>;Read:(id:number,v:number)=>Promise<Block[]>;Import:()=>Promise<{Names:string[],Errors:string[]}>;Examples:()=>Promise<void>;Delete:(id:number)=>Promise<void>;Refresh:(id:number)=>Promise<void>;Index:(id:number,c:Config)=>Promise<number>;Search:(q:string,m:string,id:number,c:Config)=>Promise<{Hits:Hit[],Mode:string,Warning:string}>;Models:(base:string,key:string)=>Promise<string[]>;TestEmbedding:(c:Config)=>Promise<number>}
 const api=()=> (window as any).go.main.App as Service
 const defaults={lm:{base:'http://127.0.0.1:1234/v1',key:'',embed:'',rank:'',enable:false,rerank:false,generate:false,answer:''},ali:{base:'',key:'',embed:'text-embedding-v4',rank:'qwen3-rerank',enable:false,rerank:false,generate:false,answer:''}}
@@ -21,7 +27,7 @@ const loc=(b:Block)=>b.Page?'第 '+b.Page+' 页':'第 '+b.Line+' 行'
 const modes:Record<string,string>={local:'离线混合',lex:'关键词',hybrid:'语义混合',dense:'向量',rank:'关键词 + 重排'}
 function App(){
  const [asking,askMode]=state(false),[answer,showAnswer]=state<ResponseQA|null>(null)
- const [pairing,showPair]=state(false),[info,pair]=state<Pair|null>(null)
+ const [pairing,showPair]=state(false),[info,pair]=state<Pair|null>(null),[about,showAbout]=state(false)
  const copy=async(s:string)=>{try{await (window as any).runtime.ClipboardSetText(s);N('已复制')}catch{N('无法复制，请检查剪贴板')}}
  effect(()=>{api().Pairing().then(pair).catch(e=>N(String(e)))},[])
  const [finding,setFinding]=state(false)
@@ -71,11 +77,12 @@ function App(){
  const offline=['local','lex'].includes(mode)
  return <div className="shell">
  <nav><div className="navlinks">
- <button className={!settings&&!finding&&!asking?'current':''} onClick={()=>{clear();askMode(false);setFinding(false);Q('');N('')}}>我的藏书</button>
- <button className={!settings&&finding&&!asking?'current':''} onClick={()=>{askMode(false);showAnswer(null);setFinding(true);(document.querySelector('form input') as HTMLInputElement)?.focus();}}>知识检索</button>
- <button className={!settings&&asking?'current':''} onClick={()=>{askMode(true);H(null);showAnswer(null);setFinding(true);(document.querySelector('form input') as HTMLInputElement)?.focus()}}>知识问答</button>
- <button onClick={()=>showPair(true)}>炼丹炉{info?.Endpoint?' · 已共享':''}</button>
- <button className={settings?'current':''} onClick={()=>{N('');P(true)}}>模型连接</button>
+ <button className={!settings&&!about&&!finding&&!asking?'current':''} onClick={()=>{clear();askMode(false);setFinding(false);P(false);showAbout(false);Q('');N('')}}>我的藏书</button>
+ <button className={!settings&&!about&&finding&&!asking?'current':''} onClick={()=>{askMode(false);showAnswer(null);setFinding(true);P(false);showAbout(false);(document.querySelector('form input') as HTMLInputElement)?.focus();}}>知识检索</button>
+ <button className={!settings&&!about&&asking?'current':''} onClick={()=>{askMode(true);H(null);showAnswer(null);setFinding(true);P(false);showAbout(false);(document.querySelector('form input') as HTMLInputElement)?.focus()}}>知识问答</button>
+ <button onClick={()=>{P(false);showAbout(false);showPair(true)}}>炼丹炉{info?.Endpoint?' · 已共享':''}</button>
+ <button className={settings?'current':''} onClick={()=>{N('');showAbout(false);P(true)}}>模型连接</button>
+ <button className={about?'current':''} onClick={()=>{N('');P(false);showAbout(true)}}>关于</button>
  </div><div className="navright"><div className="status"><i/>{!p.enable&&!p.rerank&&!p.generate?'仅本机':lm?'LM Studio':'百炼普通 API'}</div><button className="primary" onClick={add}><Plus/>导入文档</button></div></nav>
  <main><header><div className="identity"><img src="./logo.png"/><div><h1>藏经阁</h1><small>{docs.length} 份文档　·　{docs.reduce((s,d)=>s+d.Count,0)} 个片段</small></div></div>
  <div className="stats"><button className="outline" onClick={demo}><FlaskConical/>练习资料</button>
@@ -114,6 +121,7 @@ function App(){
  </div>}
  </main>
  {pairing&&<PairDialog docs={docs} initial={selected||scope} info={info} close={()=>showPair(false)} copy={copy} start={id=>act('开启本机服务',async()=>pair(await api().StartBridge(id)))} stop={()=>act('撤销授权',async()=>{await api().StopBridge();pair(null);showPair(false);N('已关闭 MCP 服务')})}/>}
+ {about&&<AboutDialog close={()=>showAbout(false)} getVersion={()=>api().Version()} openUrl={u=>api().OpenExternal(u)} checkUpdate={()=>api().CheckUpdate()} applyUpdate={()=>api().ApplyUpdate()} getUpdateProgress={()=>api().UpdateProgress()} notify={N}/>}
  {settings&&<div className="shade"><div className="dialog"><div className="toolbar"><h2>模型连接</h2><button onClick={()=>{P(false);N('')}}><X/></button></div>
  <div className="tabs">{(['lm','ali'] as const).map(k=><button className={provider===k?'on':''} key={k} onClick={()=>{V(k);L([]);N('')}}>{k==='lm'?'LM Studio':'阿里云百炼'}</button>)}</div>
  <p>{lm?'支持本机或 Windows 内网 IP。远端 HTTP 为明文，仅在可信局域网中使用。':'北京地域普通 API，按量计费。不支持 Token Plan 专用 Key。'}</p>

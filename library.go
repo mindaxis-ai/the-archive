@@ -40,6 +40,7 @@ type Block struct {
 type Report struct{ Names, Errors []string }
 
 func openDB(root string) (*App, error) {
+	initSQLiteVec()
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
@@ -54,6 +55,7 @@ func openDB(root string) (*App, error) {
  CREATE INDEX IF NOT EXISTS docblocks ON blocks(doc,ver,seq);
  CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title,body);
  CREATE TABLE IF NOT EXISTS vectors(block INTEGER REFERENCES blocks ON DELETE CASCADE,model TEXT,vec BLOB,PRIMARY KEY(block,model));
+ CREATE TABLE IF NOT EXISTS vec_models(model TEXT PRIMARY KEY,tbl TEXT NOT NULL,dim INTEGER NOT NULL);
  CREATE TRIGGER IF NOT EXISTS cleanup AFTER DELETE ON blocks BEGIN DELETE FROM words WHERE rowid=old.id; END;`)
 	if e != nil {
 		db.Close()
@@ -122,6 +124,9 @@ func (a *App) Refresh(id int) error {
 func (a *App) Delete(id int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if err := a.deleteDocVectors(id); err != nil {
+		return err
+	}
 	_, e := a.db.Exec("DELETE FROM docs WHERE id=?", id)
 	return e
 }
@@ -184,7 +189,15 @@ func (a *App) store(path string, data []byte) error {
 			return e
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if ver > 1 {
+		if err := a.deleteDocVectors(id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var wordRE = regexp.MustCompile("[一-鿿]+|[a-zA-Z0-9_]+")
