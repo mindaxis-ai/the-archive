@@ -10,8 +10,6 @@
 
 ---
 
-[Desktop preview · Setup and providers (中文)](docs/quickstart.zh.md)
-
 ## Why The Archive
 
 When an AI answers a question about your documents, you need a way to check where the answer came from. A short quotation may omit a condition, or a passage may belong to an older version of the file. The Archive is designed to let you open the cited material and read it in context.
@@ -21,6 +19,19 @@ When an AI answers a question about your documents, you need a way to check wher
 - **Index a local collection.** Begin with a small folder of documents. Keep file names and passage locations so citations can lead back to the source.
 - **Answer with visible evidence.** Retrieve relevant passages, attach citations and excerpts to the answer, and indicate when the collection offers too little evidence.
 - **Open the original passage.** Let readers inspect the surrounding text and judge whether it supports the answer.
+
+## Quickstart
+
+- **Download release**: grab the latest macOS (Apple Silicon) bundle from [GitHub Releases](https://github.com/mindaxis-ai/the-archive/releases/latest).
+- **Build from source**:
+
+```sh
+npm ci
+./build.sh
+open "build/bin/The Archive.app"
+```
+
+For first-run steps, model setup (LM Studio / Aliyun Bailian), and Alchemy Furnace MCP pairing, see [Desktop preview · Setup and providers (中文)](docs/quickstart.zh.md).
 
 ## Architecture
 
