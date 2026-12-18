@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 )
 
 func appBundlePathFromExe(exe string) (string, error) {
@@ -62,7 +64,8 @@ if ! mv "$NEW_APP" "$APP_PATH"; then
 fi
 
 rm -rf "$APP_PATH.old"
-open "$APP_PATH"
+xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
+open -n "$APP_PATH"
 `, shellSingleQuote(appPath), shellSingleQuote(newApp), pid)
 }
 
@@ -78,6 +81,18 @@ func findExtractedApp(root string) (string, error) {
 		return "", fmt.Errorf("更新包内应包含且仅包含一个受支持的 .app 应用，实际找到 %d 个", len(found))
 	}
 	return found[0], nil
+}
+
+func extractZipDarwin(ctx context.Context, zipPath, dst string) error {
+	if _, err := os.Stat("/usr/bin/ditto"); err == nil {
+		cmd := exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", zipPath, dst)
+		if out, err := cmd.CombinedOutput(); err == nil {
+			return nil
+		} else {
+			_ = out
+		}
+	}
+	return unzipToDir(ctx, zipPath, dst)
 }
 
 func unzipToDir(ctx context.Context, zipPath, dst string) error {
@@ -120,7 +135,11 @@ func unzipToDir(ctx context.Context, zipPath, dst string) error {
 		if err != nil {
 			return err
 		}
-		out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
+		mode := f.Mode()
+		if mode == 0 {
+			mode = 0o644
+		}
+		out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 		if err != nil {
 			zr.Close()
 			return err
@@ -152,7 +171,7 @@ func applyAndRestart(ctx context.Context, zipPath string, cleanup func()) error 
 	if err != nil {
 		return fmt.Errorf("创建解压目录失败：%w", err)
 	}
-	if err := unzipToDir(ctx, zipPath, tmpDir); err != nil {
+	if err := extractZipDarwin(ctx, zipPath, tmpDir); err != nil {
 		os.RemoveAll(tmpDir)
 		return fmt.Errorf("解压更新包失败：%w", err)
 	}
@@ -160,6 +179,10 @@ func applyAndRestart(ctx context.Context, zipPath string, cleanup func()) error 
 	if err != nil {
 		os.RemoveAll(tmpDir)
 		return err
+	}
+	// 兜底确保可执行文件具备 +x 权限
+	if binPath := filepath.Join(newApp, "Contents", "MacOS", "TheArchive"); true {
+		_ = os.Chmod(binPath, 0o755)
 	}
 
 	scriptPath := filepath.Join(tmpDir, "swap.sh")
@@ -169,17 +192,31 @@ func applyAndRestart(ctx context.Context, zipPath string, cleanup func()) error 
 		return fmt.Errorf("生成更新脚本失败：%w", err)
 	}
 
+	logFile, _ := os.Create(filepath.Join(tmpDir, "swap.log"))
 	cmd := exec.Command("/bin/bash", scriptPath)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if logFile != nil {
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+	}
 	if err := cmd.Start(); err != nil {
+		if logFile != nil {
+			logFile.Close()
+		}
 		os.RemoveAll(tmpDir)
 		return fmt.Errorf("启动更新脚本失败：%w", err)
 	}
-
-	if cleanup != nil {
-		cleanup()
+	if logFile != nil {
+		logFile.Close()
 	}
-	os.Exit(0)
+
+	// 短暂延迟退出，让前端 Wails IPC 收到返回并平滑进入重启状态
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		if cleanup != nil {
+			cleanup()
+		}
+		os.Exit(0)
+	}()
 	return nil
 }

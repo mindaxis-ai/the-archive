@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 
 	sqlite_vec "github.com/asg017/sqlite-vec-go-bindings/cgo"
@@ -181,6 +182,22 @@ func (a *App) upsertVecBatch(tx *sql.Tx, tbl, modelKey string, batch []Block, ve
 	return nil
 }
 
+func (a *App) deleteDocVectorsForModel(docID int, modelKey string) error {
+	var tbl string
+	err := a.db.QueryRow("SELECT tbl FROM vec_models WHERE model=?", modelKey).Scan(&tbl)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !vecIdentRule.MatchString(tbl) {
+		return nil
+	}
+	_, err = a.db.Exec(fmt.Sprintf("DELETE FROM %s WHERE doc_id=?", tbl), docID)
+	return err
+}
+
 func (a *App) deleteDocVectors(docID int) error {
 	rows, err := a.db.Query("SELECT tbl FROM vec_models")
 	if err != nil {
@@ -209,7 +226,24 @@ func (a *App) deleteDocVectors(docID int) error {
 	return nil
 }
 
+func kbFilterSQL(kbIDs []int) (string, []any) {
+	if len(kbIDs) == 0 {
+		return "", nil
+	}
+	holders := make([]string, len(kbIDs))
+	args := make([]any, len(kbIDs))
+	for i, id := range kbIDs {
+		holders[i] = "?"
+		args[i] = id
+	}
+	return " AND d.kb_id IN (" + strings.Join(holders, ",") + ")", args
+}
+
 func (a *App) searchVecKNN(ctx context.Context, modelKey string, scope int, queryVec []float32, limit int) ([]Hit, error) {
+	return a.searchVecKNNInKBs(ctx, modelKey, nil, scope, queryVec, limit)
+}
+
+func (a *App) searchVecKNNInKBs(ctx context.Context, modelKey string, kbIDs []int, scope int, queryVec []float32, limit int) ([]Hit, error) {
 	tbl, dim, err := a.syncVecBackfill(modelKey)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -225,9 +259,14 @@ func (a *App) searchVecKNN(ctx context.Context, modelKey string, scope int, quer
 		return nil, err
 	}
 
+	kbClause, kbArgs := kbFilterSQL(kbIDs)
 	var query string
 	var args []any
 	if scope == 0 {
+		k := limit
+		if len(kbIDs) > 0 && k < 160 {
+			k = 160
+		}
 		query = fmt.Sprintf(`
 			SELECT %s, knn.distance
 			FROM (
@@ -237,8 +276,11 @@ func (a *App) searchVecKNN(ctx context.Context, modelKey string, scope int, quer
 			) knn
 			JOIN blocks b ON b.id = knn.block_id
 			JOIN docs d ON d.id = b.doc AND d.ver = b.ver
-			ORDER BY knn.distance ASC, b.id ASC`, columns, tbl)
-		args = []any{qBlob, limit}
+			WHERE d.parse_status='ok' AND d.chunk_status='ok'%s
+			ORDER BY knn.distance ASC, b.id ASC
+			LIMIT ?`, columns, tbl, kbClause)
+		args = append([]any{qBlob, k}, kbArgs...)
+		args = append(args, limit)
 	} else {
 		query = fmt.Sprintf(`
 			SELECT %s, knn.distance
@@ -249,8 +291,11 @@ func (a *App) searchVecKNN(ctx context.Context, modelKey string, scope int, quer
 			) knn
 			JOIN blocks b ON b.id = knn.block_id
 			JOIN docs d ON d.id = b.doc AND d.ver = b.ver
-			ORDER BY knn.distance ASC, b.id ASC`, columns, tbl)
-		args = []any{scope, qBlob, limit}
+			WHERE d.parse_status='ok' AND d.chunk_status='ok'%s
+			ORDER BY knn.distance ASC, b.id ASC
+			LIMIT ?`, columns, tbl, kbClause)
+		args = append([]any{scope, qBlob, limit}, kbArgs...)
+		args = append(args, limit)
 	}
 
 	rows, err := a.db.QueryContext(ctx, query, args...)

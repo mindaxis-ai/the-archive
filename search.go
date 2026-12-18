@@ -114,9 +114,36 @@ func (c Config) embed(ctx context.Context, inputs []string) ([][]float32, error)
 	return out, nil
 }
 func (a *App) Index(id int, c Config) (int, error) {
+	return a.indexDoc(id, c, false)
+}
+
+func (a *App) RebuildIndex(id int, c Config) (int, error) {
+	return a.indexDoc(id, c, true)
+}
+
+func (a *App) indexDoc(id int, c Config, force bool) (int, error) {
+	var parseSt, chunkSt, embedSt string
+	var ver int
+	if e := a.db.QueryRow("SELECT ver, parse_status, chunk_status, embed_status FROM docs WHERE id=?", id).Scan(&ver, &parseSt, &chunkSt, &embedSt); e != nil {
+		return 0, e
+	}
+	if parseSt != statusOK || chunkSt != statusOK {
+		return 0, errors.New("文档尚未完成解析与切块，无法建向量")
+	}
+	if embedSt == statusRunning {
+		return 0, errors.New("该文档正在建向量，请稍候")
+	}
 	blocks, e := a.Read(id, 0)
 	if e != nil {
 		return 0, e
+	}
+	if force {
+		if _, e = a.db.Exec("DELETE FROM vectors WHERE model=? AND block IN (SELECT id FROM blocks WHERE doc=? AND ver=?)", c.key(), id, ver); e != nil {
+			return 0, e
+		}
+		if e = a.deleteDocVectorsForModel(id, c.key()); e != nil {
+			return 0, e
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -130,6 +157,11 @@ func (a *App) Index(id int, c Config) (int, error) {
 			pending = append(pending, b)
 		}
 	}
+	if len(pending) == 0 {
+		_, _ = a.db.Exec("UPDATE docs SET embed_status=?, last_error='' WHERE id=?", statusOK, id)
+		return 0, nil
+	}
+	_, _ = a.db.Exec("UPDATE docs SET embed_status=?, last_error='' WHERE id=?", statusRunning, id)
 	done := 0
 	for len(pending) > 0 {
 		batch := pending[:min(10, len(pending))]
@@ -139,26 +171,32 @@ func (a *App) Index(id int, c Config) (int, error) {
 		}
 		vecs, e := c.embed(ctx, inputs)
 		if e != nil {
+			_, _ = a.db.Exec("UPDATE docs SET embed_status=?, last_error=? WHERE id=?", statusFailed, e.Error(), id)
 			return done, e
 		}
 		tbl, e := a.ensureVecTable(c.key(), len(vecs[0]))
 		if e != nil {
+			_, _ = a.db.Exec("UPDATE docs SET embed_status=?, last_error=? WHERE id=?", statusFailed, e.Error(), id)
 			return done, e
 		}
 		tx, e := a.db.Begin()
 		if e != nil {
+			_, _ = a.db.Exec("UPDATE docs SET embed_status=?, last_error=? WHERE id=?", statusFailed, e.Error(), id)
 			return done, e
 		}
 		if e = a.upsertVecBatch(tx, tbl, c.key(), batch, vecs); e != nil {
 			tx.Rollback()
+			_, _ = a.db.Exec("UPDATE docs SET embed_status=?, last_error=? WHERE id=?", statusFailed, e.Error(), id)
 			return done, e
 		}
 		if e = tx.Commit(); e != nil {
+			_, _ = a.db.Exec("UPDATE docs SET embed_status=?, last_error=? WHERE id=?", statusFailed, e.Error(), id)
 			return done, e
 		}
 		done += len(batch)
 		pending = pending[len(batch):]
 	}
+	_, _ = a.db.Exec("UPDATE docs SET embed_status=?, last_error='' WHERE id=?", statusOK, id)
 	return done, nil
 }
 
@@ -173,7 +211,7 @@ type Results struct {
 	Warning, Mode string
 }
 
-func (a *App) lexical(q string, scope int) ([]Hit, error) {
+func (a *App) lexical(q string, kbIDs []int, scope int) ([]Hit, error) {
 	keys := []string{}
 	used := map[string]bool{}
 	for _, word := range strings.Fields(tokens(q)) {
@@ -186,10 +224,11 @@ func (a *App) lexical(q string, scope int) ([]Hit, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	where := " FROM words JOIN blocks b ON words.rowid=b.id JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE words MATCH ? AND (?=0 OR b.doc=?) ORDER BY bm25(words,2,1),b.id LIMIT 40"
-	args := []any{strings.Join(keys, " OR "), scope, scope}
+	kbClause, kbArgs := kbFilterSQL(kbIDs)
+	where := " FROM words JOIN blocks b ON words.rowid=b.id JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE d.parse_status='ok' AND d.chunk_status='ok' AND words MATCH ? AND (?=0 OR b.doc=?)" + kbClause + " ORDER BY bm25(words,2,1),b.id LIMIT 40"
+	args := append([]any{strings.Join(keys, " OR "), scope, scope}, kbArgs...)
 	if len([]rune(q)) == 1 {
-		where = " FROM blocks b JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE instr(b.body,?)>0 AND (?=0 OR b.doc=?) ORDER BY b.id LIMIT 40"
+		where = " FROM blocks b JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE d.parse_status='ok' AND d.chunk_status='ok' AND instr(b.body,?)>0 AND (?=0 OR b.doc=?)" + kbClause + " ORDER BY b.id LIMIT 40"
 		args[0] = q
 	}
 	rows, e := a.db.Query("SELECT "+columns+where, args...)
@@ -207,10 +246,12 @@ func (a *App) lexical(q string, scope int) ([]Hit, error) {
 	}
 	return out, rows.Err()
 }
-func (a *App) dense(ctx context.Context, q string, scope int, c Config) ([]Hit, error) {
+func (a *App) dense(ctx context.Context, q string, kbIDs []int, scope int, c Config) ([]Hit, error) {
 	var count int
-	from := " FROM vectors v JOIN blocks b ON v.block=b.id JOIN docs d ON d.id=b.doc AND b.ver=d.ver WHERE v.model=? AND (?=0 OR b.doc=?)"
-	if e := a.db.QueryRow("SELECT count(*)"+from, c.key(), scope, scope).Scan(&count); e != nil {
+	kbClause, kbArgs := kbFilterSQL(kbIDs)
+	from := " FROM vectors v JOIN blocks b ON v.block=b.id JOIN docs d ON d.id=b.doc AND b.ver=d.ver WHERE d.parse_status='ok' AND d.chunk_status='ok' AND v.model=? AND (?=0 OR b.doc=?)" + kbClause
+	args := append([]any{c.key(), scope, scope}, kbArgs...)
+	if e := a.db.QueryRow("SELECT count(*)"+from, args...).Scan(&count); e != nil {
 		return nil, e
 	}
 	if count == 0 {
@@ -220,7 +261,7 @@ func (a *App) dense(ctx context.Context, q string, scope int, c Config) ([]Hit, 
 	if e != nil {
 		return nil, e
 	}
-	return a.searchVecKNN(ctx, c.key(), scope, vs[0], 40)
+	return a.searchVecKNNInKBs(ctx, c.key(), kbIDs, scope, vs[0], 40)
 }
 func fuse(lex, dense []Hit) []Hit {
 	byID := map[int]Hit{}
@@ -298,6 +339,18 @@ func rerank(ctx context.Context, q string, hits []Hit, c Config) ([]Hit, error) 
 	return out, nil
 }
 func (a *App) Search(q, mode string, scope int, c Config) (Results, error) {
+	return a.searchScoped(q, mode, nil, scope, c)
+}
+
+func (a *App) SearchInKB(q, mode string, kbID, scope int, c Config) (Results, error) {
+	var kbIDs []int
+	if kbID > 0 {
+		kbIDs = []int{kbID}
+	}
+	return a.searchScoped(q, mode, kbIDs, scope, c)
+}
+
+func (a *App) searchScoped(q, mode string, kbIDs []int, scope int, c Config) (Results, error) {
 	q = strings.TrimSpace(q)
 	r := Results{Mode: mode}
 	if q == "" || len([]rune(q)) > 250 {
@@ -308,18 +361,18 @@ func (a *App) Search(q, mode string, scope int, c Config) (Results, error) {
 	var lex, dense []Hit
 	var e error
 	if mode != "dense" {
-		lex, e = a.lexical(q, scope)
+		lex, e = a.lexical(q, kbIDs, scope)
 		if e != nil {
 			return r, e
 		}
 	}
 	if mode == "local" {
-		dense, e = a.characters(q, scope)
+		dense, e = a.characters(q, kbIDs, scope)
 		if e != nil {
 			return r, e
 		}
 	} else if mode != "lex" && mode != "rank" {
-		dense, e = a.dense(ctx, q, scope, c)
+		dense, e = a.dense(ctx, q, kbIDs, scope, c)
 		if e != nil {
 			if mode == "dense" {
 				return r, e
@@ -394,8 +447,10 @@ func chars(s string) map[rune]float64 {
 	}
 	return m
 }
-func (a *App) characters(q string, scope int) ([]Hit, error) {
-	rows, e := a.db.Query("SELECT "+columns+" FROM blocks b JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE (?=0 OR b.doc=?) ORDER BY b.id", scope, scope)
+func (a *App) characters(q string, kbIDs []int, scope int) ([]Hit, error) {
+	kbClause, kbArgs := kbFilterSQL(kbIDs)
+	args := append([]any{scope, scope}, kbArgs...)
+	rows, e := a.db.Query("SELECT "+columns+" FROM blocks b JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE d.parse_status='ok' AND d.chunk_status='ok' AND (?=0 OR b.doc=?)"+kbClause+" ORDER BY b.id", args...)
 	if e != nil {
 		return nil, e
 	}

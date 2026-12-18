@@ -21,8 +21,12 @@ type Answer struct {
 
 // Keep the excerpt, model claim and immutable block reference separate.
 func (a *App) Ask(q, mode string, scope int, c Config, generate bool, url, model string) (Answer, error) {
+	return a.AskInKB(q, mode, 0, scope, c, generate, url, model)
+}
+
+func (a *App) AskInKB(q, mode string, kbID, scope int, c Config, generate bool, url, model string) (Answer, error) {
 	var ans Answer
-	r, e := a.Search(q, mode, scope, c)
+	r, e := a.SearchInKB(q, mode, kbID, scope, c)
 	if e != nil {
 		return ans, e
 	}

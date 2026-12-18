@@ -84,7 +84,7 @@ flowchart TB
 
 ## Project status
 
-The desktop preview runs as a local Wails 2 app backed by a single SQLite database (`library.sqlite`) with **SQLite FTS5** full-text search and **sqlite-vec** embedded vector KNN indexing. It supports hybrid retrieval, versioned source navigation, grounded Q&A with citations, a read-only MCP bridge to Alchemy Furnace, and an About panel with GitHub Releases update checks and auto-updates. External models and MCP sharing are off by default.
+The desktop preview runs as a local Wails 2 app backed by a single SQLite database (`library.sqlite`) with **SQLite FTS5** full-text search and **sqlite-vec** embedded vector KNN indexing. It supports knowledge base organization (all/grouped document views), three-stage document pipeline status (parse/chunk/embed) with duplicate-vectorization guards, hybrid retrieval, versioned source navigation, grounded Q&A with citations, token-free local multi-KB MCP sharing (with saved presets), and an About panel with GitHub Releases auto-updates. External models and MCP sharing are off by default.
 
 ## Related projects
 

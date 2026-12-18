@@ -17,7 +17,6 @@ import (
 	"unicode/utf8"
 
 	_ "github.com/mattn/go-sqlite3"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type App struct {
@@ -31,7 +30,13 @@ func (a *App) start(ctx context.Context) { a.ctx = ctx }
 
 type Document struct {
 	ID, Version, Count, Ready int
+	KBID                      int
+	KBName                    string
 	Name, Kind, Date, Note    string
+	ParseStatus               string
+	ChunkStatus               string
+	EmbedStatus               string
+	LastError                 string
 }
 type Block struct {
 	ID, Doc, Version, Seq, Page, Line int
@@ -61,10 +66,24 @@ func openDB(root string) (*App, error) {
 		db.Close()
 		return nil, e
 	}
-	return &App{db: db}, nil
+	app := &App{db: db}
+	if e = app.migrateKBAndStatus(); e != nil {
+		db.Close()
+		return nil, e
+	}
+	return app, nil
 }
 func (a *App) List(cfg Config) ([]Document, error) {
-	rows, e := a.db.Query(`SELECT d.id,d.ver,d.name,d.updated,d.note,count(b.id),count(v.block) FROM docs d JOIN blocks b ON d.id=b.doc AND d.ver=b.ver LEFT JOIN vectors v ON v.block=b.id AND v.model=? GROUP BY d.id ORDER BY d.updated DESC,d.id DESC`, cfg.key())
+	rows, e := a.db.Query(`
+		SELECT d.id, d.ver, d.kb_id, kb.name, d.name, d.updated, d.note,
+			d.parse_status, d.chunk_status, d.embed_status, d.last_error,
+			count(b.id), count(v.block)
+		FROM docs d
+		JOIN knowledge_bases kb ON kb.id = d.kb_id
+		LEFT JOIN blocks b ON d.id = b.doc AND d.ver = b.ver AND d.ver > 0
+		LEFT JOIN vectors v ON v.block = b.id AND v.model = ?
+		GROUP BY d.id
+		ORDER BY d.updated DESC, d.id DESC`, cfg.key())
 	if e != nil {
 		return nil, e
 	}
@@ -72,7 +91,11 @@ func (a *App) List(cfg Config) ([]Document, error) {
 	out := []Document{}
 	for rows.Next() {
 		var d Document
-		if e = rows.Scan(&d.ID, &d.Version, &d.Name, &d.Date, &d.Note, &d.Count, &d.Ready); e != nil {
+		if e = rows.Scan(
+			&d.ID, &d.Version, &d.KBID, &d.KBName, &d.Name, &d.Date, &d.Note,
+			&d.ParseStatus, &d.ChunkStatus, &d.EmbedStatus, &d.LastError,
+			&d.Count, &d.Ready,
+		); e != nil {
 			return nil, e
 		}
 		d.Kind = strings.ToUpper(strings.TrimPrefix(filepath.Ext(d.Name), "."))
@@ -81,45 +104,49 @@ func (a *App) List(cfg Config) ([]Document, error) {
 	return out, rows.Err()
 }
 func (a *App) Import() (Report, error) {
-	paths, e := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{Title: "添加本地资料", Filters: []runtime.FileFilter{{DisplayName: "文档", Pattern: "*.txt;*.md;*.markdown;*.pdf"}}})
-	if e != nil {
-		return Report{}, e
-	}
-	var r Report
-	for _, p := range paths {
-		name := filepath.Base(p)
-		err := a.importFile(p)
-		if err != nil {
-			r.Errors = append(r.Errors, name+" · "+err.Error())
-		} else {
-			r.Names = append(r.Names, name)
-		}
-	}
-	return r, nil
+	return a.ImportToKB(defaultKBID)
 }
 func (a *App) importFile(p string) error {
+	return a.importFileToKB(defaultKBID, p)
+}
+func (a *App) importFileToKB(kbID int, p string) error {
+	if kbID <= 0 || !a.kbExists(kbID) {
+		kbID = defaultKBID
+	}
 	info, e := os.Stat(p)
 	if e != nil || !info.Mode().IsRegular() {
-		return errors.New("无法读取源文件")
+		err := errors.New("无法读取源文件")
+		a.mu.Lock()
+		a.recordDocFailure(kbID, p, statusFailed, statusPending, err.Error())
+		a.mu.Unlock()
+		return err
 	}
 	if info.Size() > 32<<20 {
-		return errors.New("首版仅支持 32 MiB 以内的文件")
+		err := errors.New("首版仅支持 32 MiB 以内的文件")
+		a.mu.Lock()
+		a.recordDocFailure(kbID, p, statusFailed, statusPending, err.Error())
+		a.mu.Unlock()
+		return err
 	}
 	data, e := os.ReadFile(p)
 	if e != nil {
+		a.mu.Lock()
+		a.recordDocFailure(kbID, p, statusFailed, statusPending, e.Error())
+		a.mu.Unlock()
 		return e
 	}
-	return a.store(p, data)
+	return a.storeInKB(kbID, p, data)
 }
 func (a *App) Refresh(id int) error {
 	var path string
-	if e := a.db.QueryRow("SELECT path FROM docs WHERE id=?", id).Scan(&path); e != nil {
+	var kbID int
+	if e := a.db.QueryRow("SELECT path, kb_id FROM docs WHERE id=?", id).Scan(&path, &kbID); e != nil {
 		return e
 	}
 	if strings.HasPrefix(path, "sample:") {
 		return errors.New("示例资料无需更新")
 	}
-	return a.importFile(path)
+	return a.importFileToKB(kbID, path)
 }
 func (a *App) Delete(id int) error {
 	a.mu.Lock()
@@ -131,29 +158,41 @@ func (a *App) Delete(id int) error {
 	return e
 }
 func (a *App) Examples() error {
-	for _, d := range samples {
-		if e := a.store("sample:/"+d[0], []byte(d[1])); e != nil {
-			return e
-		}
-	}
-	return nil
+	return a.ExamplesToKB(defaultKBID)
 }
 func (a *App) store(path string, data []byte) error {
+	return a.storeInKB(defaultKBID, path, data)
+}
+func (a *App) storeInKB(kbID int, path string, data []byte) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if kbID <= 0 || !a.kbExists(kbID) {
+		kbID = defaultKBID
+	}
 	hash := fmt.Sprintf("%x", sha256.Sum256(data))
 	name := filepath.Base(path)
 	var id, ver int
-	var old string
-	err := a.db.QueryRow("SELECT id,ver,hash FROM docs WHERE path=?", path).Scan(&id, &ver, &old)
+	var old, parseSt, chunkSt string
+	err := a.db.QueryRow("SELECT id,ver,hash,parse_status,chunk_status FROM docs WHERE path=?", path).Scan(&id, &ver, &old, &parseSt, &chunkSt)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
-	if old == hash {
+	if old == hash && parseSt == statusOK && chunkSt == statusOK && ver > 0 {
+		if kbID > 0 {
+			if _, err := a.db.Exec("UPDATE docs SET kb_id=? WHERE id=?", kbID, id); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
-	chunks, note, err := parse(name, data)
+	text, isPDF, err := extractText(name, data)
 	if err != nil {
+		a.recordDocFailure(kbID, path, statusFailed, statusPending, err.Error())
+		return err
+	}
+	chunks, note, err := chunkText(text, isPDF)
+	if err != nil {
+		a.recordDocFailure(kbID, path, statusOK, statusFailed, err.Error())
 		return err
 	}
 	tx, err := a.db.Begin()
@@ -164,7 +203,11 @@ func (a *App) store(path string, data []byte) error {
 	ver++
 	now := time.Now().Format("2006-01-02 15:04:05")
 	if id == 0 {
-		res, e := tx.Exec("INSERT INTO docs(path,name,hash,ver,updated,note) VALUES(?,?,?,?,?,?)", path, name, hash, ver, now, note)
+		res, e := tx.Exec(
+			`INSERT INTO docs(path,name,hash,ver,updated,note,kb_id,parse_status,chunk_status,embed_status,last_error)
+			 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			path, name, hash, ver, now, note, kbID, statusOK, statusOK, statusPending, "",
+		)
 		if e != nil {
 			return e
 		}
@@ -173,7 +216,10 @@ func (a *App) store(path string, data []byte) error {
 			return e
 		}
 		id = int(n)
-	} else if _, err = tx.Exec("UPDATE docs SET hash=?,ver=?,updated=?,note=? WHERE id=?", hash, ver, now, note, id); err != nil {
+	} else if _, err = tx.Exec(
+		`UPDATE docs SET hash=?,ver=?,updated=?,note=?,parse_status=?,chunk_status=?,embed_status=?,last_error=? WHERE id=?`,
+		hash, ver, now, note, statusOK, statusOK, statusPending, "", id,
+	); err != nil {
 		return err
 	}
 	for i, c := range chunks {
@@ -219,15 +265,16 @@ func tokens(text string) string {
 	}
 	return strings.Join(out, " ")
 }
-func parse(name string, data []byte) ([]Block, string, error) {
+func extractText(name string, data []byte) (string, bool, error) {
 	ext := strings.ToLower(filepath.Ext(name))
 	text := string(data)
-	if ext == ".pdf" {
+	isPDF := ext == ".pdf"
+	if isPDF {
 		exe, err := exec.LookPath("pdftotext")
 		if err != nil {
 			exe = "/opt/homebrew/bin/pdftotext"
 			if _, err = os.Stat(exe); err != nil {
-				return nil, "", errors.New("缺少 pdftotext，请安装 Poppler")
+				return "", true, errors.New("缺少 pdftotext，请安装 Poppler")
 			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
@@ -236,21 +283,24 @@ func parse(name string, data []byte) ([]Block, string, error) {
 		cmd.Stdin = strings.NewReader(text)
 		buf, e := cmd.Output()
 		if e != nil {
-			return nil, "", errors.New("PDF 解析失败，请确认未加密且文件完整")
+			return "", true, errors.New("PDF 解析失败，请确认未加密且文件完整")
 		}
 		text = strings.TrimSuffix(string(buf), "\f")
 	} else if ext != ".txt" && ext != ".md" && ext != ".markdown" {
-		return nil, "", errors.New("不支持此格式")
+		return "", false, errors.New("不支持此格式")
 	}
 	if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
-		return nil, "", errors.New("请转换成 UTF-8 文本")
+		return "", isPDF, errors.New("请转换成 UTF-8 文本")
 	}
 	if len(text) > 8<<20 {
-		return nil, "", errors.New("正文超过 8 MiB，请分卷导入")
+		return "", isPDF, errors.New("正文超过 8 MiB，请分卷导入")
 	}
-	text = strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n")
+	return strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n"), isPDF, nil
+}
+
+func chunkText(text string, isPDF bool) ([]Block, string, error) {
 	pages := []string{text}
-	if ext == ".pdf" {
+	if isPDF {
 		pages = strings.Split(text, "\f")
 	}
 	var out []Block
@@ -268,7 +318,7 @@ func parse(name string, data []byte) ([]Block, string, error) {
 			for len(rest) > 0 {
 				n := min(len(rest), 540)
 				b := Block{Body: string(rest[:n]), Section: section, Line: line}
-				if ext == ".pdf" {
+				if isPDF {
 					b.Page = p + 1
 				}
 				out = append(out, b)
@@ -315,6 +365,14 @@ func parse(name string, data []byte) ([]Block, string, error) {
 		note = fmt.Sprintf("%d 页无文本，可能需要 OCR", empty)
 	}
 	return out, note, nil
+}
+
+func parse(name string, data []byte) ([]Block, string, error) {
+	text, isPDF, err := extractText(name, data)
+	if err != nil {
+		return nil, "", err
+	}
+	return chunkText(text, isPDF)
 }
 
 const columns = "b.id,b.doc,b.ver,b.seq,b.page,b.line,d.name,b.heading,b.body"

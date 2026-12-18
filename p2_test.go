@@ -54,24 +54,28 @@ func (token auth) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 func TestBridge(t *testing.T) {
 	a := setup(t)
-	if e := a.Examples(); e != nil {
+	kb2, e := a.CreateKB("编辑规范", "送审相关")
+	if e != nil {
 		t.Fatal(e)
 	}
-	p, e := a.listen(1, "127.0.0.1:0")
+	if e := a.storeInKB(kb2.ID, "sample:/"+samples[0][0], []byte(samples[0][1])); e != nil {
+		t.Fatal(e)
+	}
+	if e := a.storeInKB(defaultKBID, "sample:/"+samples[1][0], []byte(samples[1][1])); e != nil {
+		t.Fatal(e)
+	}
+	p, e := a.listen([]int{kb2.ID}, "127.0.0.1:0")
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer a.StopBridge()
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	connect := func(token string) (*mcp.ClientSession, error) {
-		return mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{Endpoint: p.Endpoint, HTTPClient: &http.Client{Transport: auth(token)}, DisableStandaloneSSE: true, MaxRetries: -1}, nil)
-	}
-	if _, e = connect("wrong"); e == nil {
-		t.Fatal("invalid token accepted")
+	connect := func() (*mcp.ClientSession, error) {
+		return mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{Endpoint: p.Endpoint, DisableStandaloneSSE: true, MaxRetries: -1}, nil)
 	}
 	invoke := func(tool string, args map[string]any) bundle {
-		sess, err := connect(p.Token)
+		sess, err := connect()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,15 +111,15 @@ func TestBridge(t *testing.T) {
 	if len(read(id).Evidence) < 2 || read(id+"a").Status != "error" {
 		t.Fatal("unexpected read")
 	}
-	if e = a.store("sample:/"+samples[0][0], []byte("另一个版本")); e != nil || read(id).Status != "error" {
+	if e = a.storeInKB(kb2.ID, "sample:/"+samples[0][0], []byte("另一个版本")); e != nil || read(id).Status != "error" {
 		t.Fatal("stale version")
 	}
 	a.StopBridge()
 	if _, e := a.LocateEvidence(id); e == nil {
 		t.Fatal("resolved after revocation")
 	}
-	if _, e = connect(p.Token); e == nil {
-		t.Fatal("revoked token accepted")
+	if _, e = connect(); e == nil {
+		t.Fatal("stopped bridge still accepted connection")
 	}
 }
 
@@ -129,7 +133,7 @@ func TestFurnaceClient(t *testing.T) {
 	if err := a.Examples(); err != nil {
 		t.Fatal(err)
 	}
-	p, e := a.listen(1, "127.0.0.1:0")
+	p, e := a.listen([]int{defaultKBID}, "127.0.0.1:0")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -159,7 +163,7 @@ func TestArchiveProbe(t *testing.T){
 	}
 	cmd := exec.Command("go", "test", "-mod=readonly", "-overlay", overlay, "-run", "^TestArchiveProbe$", "-count=1", "-v", "./internal/agentmcp")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "TEST_ARCHIVE_TOKEN="+p.Token, "TEST_ARCHIVE_ENDPOINT="+p.Endpoint)
+	cmd.Env = append(os.Environ(), "TEST_ARCHIVE_TOKEN=", "TEST_ARCHIVE_ENDPOINT="+p.Endpoint)
 	buf, e := cmd.CombinedOutput()
 	if e != nil {
 		t.Fatal(e, string(buf))
