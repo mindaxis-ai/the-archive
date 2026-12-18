@@ -236,7 +236,7 @@ func kbFilterSQL(kbIDs []int) (string, []any) {
 		holders[i] = "?"
 		args[i] = id
 	}
-	return " AND d.kb_id IN (" + strings.Join(holders, ",") + ")", args
+	return " AND EXISTS (SELECT 1 FROM kb_docs kd WHERE kd.doc_id = d.id AND kd.kb_id IN (" + strings.Join(holders, ",") + "))", args
 }
 
 func (a *App) searchVecKNN(ctx context.Context, modelKey string, scope int, queryVec []float32, limit int) ([]Hit, error) {

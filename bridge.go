@@ -235,9 +235,19 @@ func (a *App) removeKBFromBridge(kbID int) {
 }
 
 func (a *App) docKBName(docID int) string {
-	var name string
-	_ = a.db.QueryRow("SELECT kb.name FROM docs d JOIN knowledge_bases kb ON kb.id=d.kb_id WHERE d.id=?", docID).Scan(&name)
-	return name
+	rows, err := a.db.Query("SELECT kb.name FROM kb_docs kd JOIN knowledge_bases kb ON kb.id=kd.kb_id WHERE kd.doc_id=? ORDER BY kb.id ASC", docID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var n string
+		if rows.Scan(&n) == nil {
+			names = append(names, n)
+		}
+	}
+	return strings.Join(names, " / ")
 }
 
 func (a *App) buildMCPServer(resolveKBIDs func() ([]int, bool)) *mcp.Server {

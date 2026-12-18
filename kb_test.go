@@ -61,35 +61,29 @@ func TestKBCRUDAndMoveDoc(t *testing.T) {
 		t.Fatalf("expected 2 docs preserved after DeleteKB, got %+v err=%v", docs, err)
 	}
 	for _, d := range docs {
-		if d.KBID != defaultKBID {
+		if len(d.KBIDs) != 1 || d.KBIDs[0] != defaultKBID {
 			t.Fatalf("expected doc moved to default KB, got %+v", d)
 		}
 	}
 
-	// 测试一对多批量归属：将 docs[0] 归入 kbA，再通过 SetKBDocs 把两篇归入 kbB
+	// 测试多对多关联：同一文档同时属于多个知识库
 	kbA, _ := a.CreateKB("知识库A", "")
 	kbB, _ := a.CreateKB("知识库B", "")
-	if err := a.MoveDoc(docs[0].ID, kbA.ID); err != nil {
-		t.Fatalf("MoveDoc failed: %v", err)
+	if err := a.SetDocKBs(docs[0].ID, []int{kbA.ID, kbB.ID}); err != nil {
+		t.Fatalf("SetDocKBs failed: %v", err)
 	}
 	if err := a.SetKBDocs(kbB.ID, []int{docs[0].ID, docs[1].ID}); err != nil {
 		t.Fatalf("SetKBDocs failed: %v", err)
 	}
 	updatedDocs, _ := a.List(Config{})
+	foundMulti := false
 	for _, d := range updatedDocs {
-		if d.KBID != kbB.ID {
-			t.Fatalf("expected all docs moved to kbB, got %+v", d)
+		if d.ID == docs[0].ID && len(d.KBIDs) == 2 {
+			foundMulti = true
 		}
 	}
-	// 取消勾选 docs[1] 后，docs[1] 应回到默认知识库
-	if err := a.SetKBDocs(kbB.ID, []int{docs[0].ID}); err != nil {
-		t.Fatalf("SetKBDocs shrink failed: %v", err)
-	}
-	updatedDocs, _ = a.List(Config{})
-	for _, d := range updatedDocs {
-		if d.ID == docs[1].ID && d.KBID != defaultKBID {
-			t.Fatalf("expected unchecked doc returned to default KB, got %+v", d)
-		}
+	if !foundMulti {
+		t.Fatalf("expected doc[0] linked to 2 KBs, got %+v", updatedDocs)
 	}
 }
 
@@ -166,7 +160,7 @@ func TestDocThreeStageStatus(t *testing.T) {
 	if n, err := a.RebuildIndex(byName["good.md"].ID, okCfg); err != nil || n != 1 || embedCalls != 2 {
 		t.Fatalf("RebuildIndex failed: n=%d calls=%d err=%v", n, embedCalls, err)
 	}
-	// 将已向量化文档重新导入到新知识库：应直接归入新库且保留已有向量，无需重算
+	// 将已向量化文档追加关联到新知识库：同时属于两个知识库，共享同一份向量，不再重建
 	kbTarget, err := a.CreateKB("天机", "")
 	if err != nil {
 		t.Fatal(err)
@@ -174,14 +168,23 @@ func TestDocThreeStageStatus(t *testing.T) {
 	if err := a.storeInKB(kbTarget.ID, "good.md", []byte("三审清样提交说明")); err != nil {
 		t.Fatal(err)
 	}
-	rDense, err := a.SearchInKB("三审", "dense", kbTarget.ID, 0, okCfg)
-	if err != nil || len(rDense.Hits) != 1 {
-		t.Fatalf("expected existing vectors searchable in target KB, got %+v err=%v", rDense, err)
+	rDenseDefault, err := a.SearchInKB("三审", "dense", defaultKBID, 0, okCfg)
+	if err != nil || len(rDenseDefault.Hits) != 1 {
+		t.Fatalf("expected existing vectors still searchable in default KB, got %+v err=%v", rDenseDefault, err)
+	}
+	rDenseTarget, err := a.SearchInKB("三审", "dense", kbTarget.ID, 0, okCfg)
+	if err != nil || len(rDenseTarget.Hits) != 1 {
+		t.Fatalf("expected existing vectors searchable in target KB, got %+v err=%v", rDenseTarget, err)
+	}
+	// 确认 vectors 表里只有唯一一份向量（不随知识库数翻倍）
+	var vecCount int
+	if err := a.db.QueryRow("SELECT count(*) FROM vectors WHERE model=?", okCfg.key()).Scan(&vecCount); err != nil || vecCount != 1 {
+		t.Fatalf("expected single vector copy across multiple KBs, got count=%d err=%v", vecCount, err)
 	}
 	docs, _ = a.List(okCfg)
 	for _, d := range docs {
-		if d.Name == "good.md" && (d.KBID != kbTarget.ID || d.EmbedStatus != statusOK || d.LastError != "") {
-			t.Fatalf("expected moved doc to keep embed_status=ok in target KB, got %+v", d)
+		if d.Name == "good.md" && (len(d.KBIDs) != 2 || d.EmbedStatus != statusOK || d.LastError != "") {
+			t.Fatalf("expected doc linked to 2 KBs with embed_status=ok, got %+v", d)
 		}
 	}
 }
@@ -272,7 +275,7 @@ func TestLegacyDBMigration(t *testing.T) {
 	if err != nil || len(docs) != 1 {
 		t.Fatalf("unexpected migrated docs: %+v err=%v", docs, err)
 	}
-	if docs[0].KBID != defaultKBID || docs[0].ParseStatus != statusOK || docs[0].ChunkStatus != statusOK {
+	if len(docs[0].KBIDs) != 1 || docs[0].KBIDs[0] != defaultKBID || docs[0].ParseStatus != statusOK || docs[0].ChunkStatus != statusOK {
 		t.Fatalf("unexpected migrated doc fields: %+v", docs[0])
 	}
 }

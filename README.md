@@ -38,23 +38,23 @@ For first-run steps, model setup (LM Studio / Aliyun Bailian), and Alchemy Furna
 ```mermaid
 flowchart TB
     subgraph UI["Desktop UI (Wails 2 · React 19 · TypeScript)"]
-        Lib["Library & Reader (Version Snapshots)"]
-        QA["Hybrid Search & Grounded Q&A"]
-        Cfg["Model Settings · MCP Pairing · About & Updates"]
+        Lib["Library & Reader (Knowledge Bases · All/Grouped · 3-Stage Status)"]
+        QA["Hybrid Search & Grounded Q&A (KB / Doc Scope)"]
+        Cfg["Model Settings · Tokenless Multi-KB MCP · About & Updates"]
     end
 
     subgraph Core["Go Core (Wails Bindings)"]
-        Parser["Parser & Chunker (MD / TXT / PDF)"]
-        Retriever["Hybrid Retrieval (BM25 + sqlite-vec KNN + RRF)"]
+        Parser["Parser & Chunker (MD / TXT / PDF · Parse/Chunk Status)"]
+        Retriever["Hybrid Retrieval (BM25 + sqlite-vec KNN + RRF · Single Vector Copy)"]
         Answerer["Grounded Q&A & Citation Verifier"]
-        MCP["Read-Only MCP Bridge (127.0.0.1)"]
+        MCP["Read-Only MCP Bridge (127.0.0.1 · /mcp & /mcp/<id>)"]
         Updater["Auto-Updater (GitHub Releases + SHA256)"]
     end
 
     subgraph DB["Local Single-File Storage (library.sqlite)"]
-        Docs["docs & blocks (Versioned Passages)"]
+        Docs["knowledge_bases · kb_docs · docs & blocks"]
         FTS["words (SQLite FTS5 BM25)"]
-        Vec["vec0 (sqlite-vec Cosine KNN)"]
+        Vec["vec0 (sqlite-vec Cosine KNN · 1 Copy per Doc)"]
     end
 
     subgraph Ext["Optional External Integrations (Off by Default)"]
@@ -78,13 +78,13 @@ flowchart TB
 
     Retriever -. "Opt-in" .-> Models
     Answerer -. "Opt-in" .-> Models
-    MCP -. "Loopback + Bearer Token" .-> Furnace
+    MCP -. "Loopback (No Token)" .-> Furnace
     Updater -. "On Demand" .-> GH
 ```
 
 ## Project status
 
-The desktop preview runs as a local Wails 2 app backed by a single SQLite database (`library.sqlite`) with **SQLite FTS5** full-text search and **sqlite-vec** embedded vector KNN indexing. It supports knowledge base organization (all/grouped document views), three-stage document pipeline status (parse/chunk/embed) with duplicate-vectorization guards, hybrid retrieval, versioned source navigation, grounded Q&A with citations, token-free local multi-KB MCP sharing (with saved presets), and an About panel with GitHub Releases auto-updates. External models and MCP sharing are off by default.
+The desktop preview runs as a local Wails 2 app backed by a single SQLite database (`library.sqlite`) with **SQLite FTS5** full-text search and **sqlite-vec** embedded vector KNN indexing. It supports many-to-many knowledge base organization (all/grouped document views), three-stage document pipeline status (parse/chunk/embed) with single shared vector copies and duplicate-vectorization guards, hybrid retrieval, versioned source navigation, grounded Q&A with citations, token-free local multi-KB MCP sharing (with saved `/mcp/<id>` presets), and an About panel with GitHub Releases auto-updates. External models and MCP sharing are off by default.
 
 ## Related projects
 

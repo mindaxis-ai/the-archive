@@ -6,7 +6,7 @@ import {AboutDialog,type VersionInfo,type UpdateCheckResult} from './about'
 import {KBDialog,type KnowledgeBase} from './kb'
 import './style.css'
 type StageStatus='pending'|'running'|'ok'|'failed'|string
-type Doc={ID:number;KBID:number;KBName:string;Name:string;Kind:string;Version:number;Count:number;Ready:number;Date:string;Note:string;ParseStatus:StageStatus;ChunkStatus:StageStatus;EmbedStatus:StageStatus;LastError:string}
+type Doc={ID:number;KBIDs:number[];KBNames:string[];Name:string;Kind:string;Version:number;Count:number;Ready:number;Date:string;Note:string;ParseStatus:StageStatus;ChunkStatus:StageStatus;EmbedStatus:StageStatus;LastError:string}
 type Block={ID:number;Doc:number;Version:number;Seq:number;Title:string;Section:string;Body:string;Page:number;Line:number}
 type Hit=Block&{Lex:number;Dense:number;Score:number;Similarity:number;Rank:number|null}
 type Config={URL:string;Model:string;Token:string;RankURL:string;RankModel:string;RankToken:string;Enabled:boolean;Rank:boolean;Chat:boolean}
@@ -31,6 +31,7 @@ type Service={
  UpdateKB:(id:number,name:string,desc:string)=>Promise<void>
  DeleteKB:(id:number)=>Promise<void>
  MoveDoc:(docID:number,kbID:number)=>Promise<void>
+ SetDocKBs:(docID:number,kbIDs:number[])=>Promise<void>
  SetKBDocs:(kbID:number,docIDs:number[])=>Promise<void>
  RebuildIndex:(id:number,c:Config)=>Promise<number>
  ImportToKB:(kbID:number)=>Promise<{Names:string[],Errors:string[]}>
@@ -55,7 +56,7 @@ function App(){
  const base=lm?p.base.trim().replace(/\/+$/,''):'https://'+p.base.trim()+'.cn-beijing.maas.aliyuncs.com'
  const cfg:Config={URL:base+(lm?'/embeddings':'/compatible-mode/v1/embeddings'),Model:p.embed.trim(),Token:p.key.trim(),RankURL:base+(lm?'/chat/completions':'/compatible-api/v1/reranks'),RankModel:p.rank.trim(),RankToken:p.key.trim(),Enabled:p.enable,Rank:p.rerank,Chat:lm}
  const doc=docs.find(d=>d.ID===selected)
- const kbDocs=kb?docs.filter(d=>d.KBID===kb):docs
+ const kbDocs=kb?docs.filter(d=>(d.KBIDs||[]).includes(kb)):docs
  const scoped=scope?kbDocs.filter(d=>d.ID===scope):kbDocs
  const n=scoped.reduce((s,d)=>s+d.Count,0),indexed=scoped.reduce((s,d)=>s+d.Ready,0)
  async function load(){const [list,kbList,shareList]=await Promise.all([api().List(cfg),api().ListKBs(),api().ListMCPShares()]);setDocs(list||[]);setKBs(kbList||[]);setShares(shareList||[]);Y(true)}
@@ -132,7 +133,7 @@ function App(){
  <div>{h.Lex>0&&<b>词 #{h.Lex}</b>}{h.Dense>0&&<b>{used==='local'?'字符':'向量'} #{h.Dense} · {h.Similarity.toFixed(3)}</b>}<b>RRF {h.Score.toFixed(4)}</b>{h.Rank!=null&&<b>重排 {h.Rank.toFixed(3)}</b>}</div></button>):
  scoped.length===0?<p>当前筛选下暂无文档。</p>:
  grouped&&!kb&&!scope?kbs.map(group=>{
-  const items=scoped.filter(d=>d.KBID===group.ID)
+  const items=scoped.filter(d=>(d.KBIDs||[]).includes(group.ID))
   const isCollapsed=!!collapsed[group.ID]
   return <div key={group.ID} className="kb-group">
    <div className="kb-group-head">
@@ -145,13 +146,13 @@ function App(){
    </div>
    {!isCollapsed&&(items.length?items.map(d=>{
     const embedSt=d.EmbedStatus==='failed'||d.EmbedStatus==='running'?d.EmbedStatus:(d.Count>0&&d.Ready===d.Count&&p.enable?'ok':d.EmbedStatus)
-    return <button className={'doc '+(selected===d.ID?'picked':'')} key={d.ID} onClick={()=>act('打开文档',()=>read(d.ID))}><span className="badge">{d.Kind||'DOC'}</span><div><strong>{d.Name}</strong><small>{d.Version>0?'V'+d.Version:'未生成版本'}　{d.Count} 个片段　{p.enable?'向量 '+d.Ready+'/'+d.Count:d.Date.slice(0,10)}</small><div className="stages">{stagePill('解析',d.ParseStatus)}{stagePill('切块',d.ChunkStatus)}{stagePill('向量',embedSt)}</div>{d.LastError&&<small className="doc-err">{d.LastError}</small>}{d.Note&&<small>{d.Note}</small>}</div><ChevronRight/></button>
+    return <button className={'doc '+(selected===d.ID?'picked':'')} key={group.ID+'-'+d.ID} onClick={()=>act('打开文档',()=>read(d.ID))}><span className="badge">{d.Kind||'DOC'}</span><div><strong>{d.Name}</strong><small>{d.Version>0?'V'+d.Version:'未生成版本'}　{d.Count} 个片段　{p.enable?'向量 '+d.Ready+'/'+d.Count:d.Date.slice(0,10)}</small><div className="stages">{stagePill('解析',d.ParseStatus)}{stagePill('切块',d.ChunkStatus)}{stagePill('向量',embedSt)}</div>{d.LastError&&<small className="doc-err">{d.LastError}</small>}{d.Note&&<small>{d.Note}</small>}</div><ChevronRight/></button>
    }):<div className="kb-group-empty">暂无文档</div>)}
   </div>
  }):
  scoped.map(d=>{
   const embedSt=d.EmbedStatus==='failed'||d.EmbedStatus==='running'?d.EmbedStatus:(d.Count>0&&d.Ready===d.Count&&p.enable?'ok':d.EmbedStatus)
-  return <button className={'doc '+(selected===d.ID?'picked':'')} key={d.ID} onClick={()=>act('打开文档',()=>read(d.ID))}><span className="badge">{d.Kind||'DOC'}</span><div><strong>{d.Name}</strong><small>{d.Version>0?'V'+d.Version:'未生成版本'}　{d.Count} 个片段　{p.enable?'向量 '+d.Ready+'/'+d.Count:d.Date.slice(0,10)}</small><div className="stages"><span className="stage stage-kb">{d.KBName}</span>{stagePill('解析',d.ParseStatus)}{stagePill('切块',d.ChunkStatus)}{stagePill('向量',embedSt)}</div>{d.LastError&&<small className="doc-err">{d.LastError}</small>}{d.Note&&<small>{d.Note}</small>}</div><ChevronRight/></button>
+  return <button className={'doc '+(selected===d.ID?'picked':'')} key={d.ID} onClick={()=>act('打开文档',()=>read(d.ID))}><span className="badge">{d.Kind||'DOC'}</span><div><strong>{d.Name}</strong><small>{d.Version>0?'V'+d.Version:'未生成版本'}　{d.Count} 个片段　{p.enable?'向量 '+d.Ready+'/'+d.Count:d.Date.slice(0,10)}</small><div className="stages">{(d.KBNames||[]).length?d.KBNames.map((n,i)=><span key={'k'+i} className="stage stage-kb">{n}</span>):<span className="stage stage-pending">未关联知识库</span>}{stagePill('解析',d.ParseStatus)}{stagePill('切块',d.ChunkStatus)}{stagePill('向量',embedSt)}</div>{d.LastError&&<small className="doc-err">{d.LastError}</small>}{d.Note&&<small>{d.Note}</small>}</div><ChevronRight/></button>
  })}
  {!answer&&hits?.length===0&&<p>没有匹配的证据。试试更短的词，或调整资料范围。</p>}
  </section>
@@ -165,11 +166,11 @@ function App(){
   <button onClick={()=>index(doc,true)} disabled={doc.ParseStatus!=='ok'||doc.ChunkStatus!=='ok'||version!==doc.Version}><RefreshCw/>强制重建向量</button>
  </>:<button onClick={()=>index(doc,false)} disabled={doc.ParseStatus!=='ok'||doc.ChunkStatus!=='ok'||version!==doc.Version}><Layers/>建向量</button>}
  <button onClick={()=>{if(confirm('移除所有版本和索引？磁盘原件不受影响。'))act('删除中',async()=>{await api().Delete(doc.ID);clear();await load()})}}><Trash2/>移除</button></div>
- <div className="doc-kbs-bar"><span>所属知识库：</span>{kbs.map(k=>{
-  const on=doc.KBID===k.ID
+ <div className="doc-kbs-bar"><span>所属知识库（可多选）：</span>{kbs.map(k=>{
+  const on=(doc.KBIDs||[]).includes(k.ID)
   return <button key={k.ID} type="button" className={'kb-toggle '+(on?'on':'')} onClick={()=>{
-   if(on)return
-   act('移动文档',async()=>{await api().MoveDoc(doc.ID,k.ID);await load();N('已归入「'+k.Name+'」')})
+   const next=on?(doc.KBIDs||[]).filter(x=>x!==k.ID):[...(doc.KBIDs||[]),k.ID]
+   act('更新知识库关联',async()=>{await api().SetDocKBs(doc.ID,next);await load()})
   }}>{on&&<Check/>}{k.Name}</button>
  })}</div>
  <div className="paper">{doc.LastError&&<p className="doc-err">最近错误：{doc.LastError}</p>}{doc.Version>0&&version!==doc.Version&&<p>历史快照 · 不参与当前检索</p>}{blocks.map(b=><div className={focus===b.ID?'quote':''} key={b.ID} id={'b'+b.ID}>

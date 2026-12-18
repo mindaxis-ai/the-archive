@@ -30,8 +30,8 @@ func (a *App) start(ctx context.Context) { a.ctx = ctx }
 
 type Document struct {
 	ID, Version, Count, Ready int
-	KBID                      int
-	KBName                    string
+	KBIDs                     []int
+	KBNames                   []string
 	Name, Kind, Date, Note    string
 	ParseStatus               string
 	ChunkStatus               string
@@ -74,12 +74,15 @@ func openDB(root string) (*App, error) {
 	return app, nil
 }
 func (a *App) List(cfg Config) ([]Document, error) {
+	idMap, nameMap, e := a.docKBsMap()
+	if e != nil {
+		return nil, e
+	}
 	rows, e := a.db.Query(`
-		SELECT d.id, d.ver, d.kb_id, kb.name, d.name, d.updated, d.note,
+		SELECT d.id, d.ver, d.name, d.updated, d.note,
 			d.parse_status, d.chunk_status, d.embed_status, d.last_error,
 			count(b.id), count(v.block)
 		FROM docs d
-		JOIN knowledge_bases kb ON kb.id = d.kb_id
 		LEFT JOIN blocks b ON d.id = b.doc AND d.ver = b.ver AND d.ver > 0
 		LEFT JOIN vectors v ON v.block = b.id AND v.model = ?
 		GROUP BY d.id
@@ -92,13 +95,21 @@ func (a *App) List(cfg Config) ([]Document, error) {
 	for rows.Next() {
 		var d Document
 		if e = rows.Scan(
-			&d.ID, &d.Version, &d.KBID, &d.KBName, &d.Name, &d.Date, &d.Note,
+			&d.ID, &d.Version, &d.Name, &d.Date, &d.Note,
 			&d.ParseStatus, &d.ChunkStatus, &d.EmbedStatus, &d.LastError,
 			&d.Count, &d.Ready,
 		); e != nil {
 			return nil, e
 		}
 		d.Kind = strings.ToUpper(strings.TrimPrefix(filepath.Ext(d.Name), "."))
+		d.KBIDs = idMap[d.ID]
+		if d.KBIDs == nil {
+			d.KBIDs = []int{}
+		}
+		d.KBNames = nameMap[d.ID]
+		if d.KBNames == nil {
+			d.KBNames = []string{}
+		}
 		out = append(out, d)
 	}
 	return out, rows.Err()
@@ -178,8 +189,9 @@ func (a *App) storeInKB(kbID int, path string, data []byte) error {
 		return err
 	}
 	if old == hash && parseSt == statusOK && chunkSt == statusOK && ver > 0 {
+		// 内容未变：直接追加关联到目标知识库，完整保留原知识库关联与已有向量
 		if kbID > 0 {
-			if _, err := a.db.Exec("UPDATE docs SET kb_id=? WHERE id=?", kbID, id); err != nil {
+			if _, err := a.db.Exec("INSERT OR IGNORE INTO kb_docs(kb_id, doc_id) VALUES(?,?)", kbID, id); err != nil {
 				return err
 			}
 		}
@@ -221,6 +233,11 @@ func (a *App) storeInKB(kbID int, path string, data []byte) error {
 		hash, ver, now, note, statusOK, statusOK, statusPending, "", id,
 	); err != nil {
 		return err
+	}
+	if kbID > 0 {
+		if _, err = tx.Exec("INSERT OR IGNORE INTO kb_docs(kb_id, doc_id) VALUES(?,?)", kbID, id); err != nil {
+			return err
+		}
 	}
 	for i, c := range chunks {
 		res, e := tx.Exec("INSERT INTO blocks(doc,ver,seq,page,line,heading,body) VALUES(?,?,?,?,?,?,?)", id, ver, i+1, c.Page, c.Line, c.Section, c.Body)

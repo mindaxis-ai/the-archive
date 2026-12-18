@@ -38,23 +38,23 @@ open "build/bin/The Archive.app"
 ```mermaid
 flowchart TB
     subgraph UI["桌面前端 (Wails 2 · React 19 · TypeScript)"]
-        Lib["我的藏书与原文阅读器 (版本快照)"]
-        QA["混合检索与带出处知识问答"]
-        Cfg["模型连接 · 炼丹炉配对 · 关于与更新"]
+        Lib["我的藏书与阅读器 (知识库 · 全部/分组 · 三阶段状态)"]
+        QA["混合检索与带出处知识问答 (按知识库/文档)"]
+        Cfg["模型连接 · 无令牌多知识库 MCP · 关于与更新"]
     end
 
     subgraph Core["Go 核心引擎 (Wails Bindings)"]
-        Parser["文档解析与分段 (MD / TXT / PDF)"]
-        Retriever["混合检索 (BM25 + sqlite-vec KNN + RRF 融合)"]
+        Parser["文档解析与分段 (MD / TXT / PDF · 解析/切块状态)"]
+        Retriever["混合检索 (BM25 + sqlite-vec KNN + RRF · 单份向量)"]
         Answerer["证据问答与逐字引文校验"]
-        MCP["本机只读 MCP 服务 (127.0.0.1)"]
+        MCP["本机只读 MCP 服务 (127.0.0.1 · /mcp 与 /mcp/<id>)"]
         Updater["版本检查与自动更新 (GitHub Releases + SHA256)"]
     end
 
     subgraph DB["单文件本地存储 (library.sqlite)"]
-        Docs["docs & blocks (文档与版本快照)"]
+        Docs["knowledge_bases · kb_docs · docs & blocks"]
         FTS["words (SQLite FTS5 全文检索)"]
-        Vec["vec0 (sqlite-vec 嵌入式余弦向量索引)"]
+        Vec["vec0 (sqlite-vec 嵌入式余弦向量 · 每文档单份)"]
     end
 
     subgraph Ext["可选外部连接 (默认关闭)"]
@@ -78,13 +78,13 @@ flowchart TB
 
     Retriever -. "手动授权" .-> Models
     Answerer -. "手动授权" .-> Models
-    MCP -. "回环地址 + 临时令牌" .-> Furnace
+    MCP -. "本机回环 (无需令牌)" .-> Furnace
     Updater -. "手动触发" .-> GH
 ```
 
 ## 项目状态
 
-桌面体验版基于 Wails 2 与单文件本地数据库（`library.sqlite`），内置 **SQLite FTS5** 全文检索与 **sqlite-vec** 嵌入式向量检索，已支持知识库管理（文档「全部 / 分组」视图）、文档三阶段处理状态（解析 / 切块 / 向量化）与防重复建向量、混合检索与引用定位、带出处的知识问答、无令牌本机多知识库 MCP 接入（支持保存多个独立端点），以及「关于」面板与 GitHub Releases 自动更新。外部模型与共享默认关闭。
+桌面体验版基于 Wails 2 与单文件本地数据库（`library.sqlite`），内置 **SQLite FTS5** 全文检索与 **sqlite-vec** 嵌入式向量检索，已支持单文档多知识库关联（文档「全部 / 分组」视图）、文档三阶段处理状态（解析 / 切块 / 向量化）与单份向量防重复建库、混合检索与引用定位、带出处的知识问答、无令牌本机多知识库 MCP 接入（支持保存多个独立 `/mcp/<id>` 端点），以及「关于」面板与 GitHub Releases 自动更新。外部模型与共享默认关闭。
 
 ## 相关项目
 

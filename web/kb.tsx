@@ -16,8 +16,8 @@ export type KBDocSummary = {
   ID: number
   Name: string
   Kind: string
-  KBID: number
-  KBName: string
+  KBIDs: number[]
+  KBNames: string[]
   ParseStatus: string
   ChunkStatus: string
   EmbedStatus: string
@@ -63,7 +63,7 @@ export function KBDialog({
     setEditing(0)
     setAssigningKB(kbID)
     setFilter('')
-    setPickedDocs(docs.filter((d) => d.KBID === kbID).map((d) => d.ID))
+    setPickedDocs(docs.filter((d) => (d.KBIDs || []).includes(kbID)).map((d) => d.ID))
   }
 
   const toggleDoc = (docID: number) => {
@@ -230,7 +230,7 @@ export function KBDialog({
                           <span>
                             <b>{d.Name}</b>
                             <small>
-                              当前：{d.KBName} · {d.Kind || 'DOC'} · {d.ParseStatus === 'ok' && d.ChunkStatus === 'ok' ? '已就绪' : '处理未完成'} · {d.EmbedStatus === 'ok' || (d.Count > 0 && d.Ready === d.Count) ? '已向量化（移入保留）' : '未向量化'}
+                              {(d.KBNames || []).length ? '已属：' + d.KBNames.join(' / ') : '未关联'} · {d.Kind || 'DOC'} · {d.EmbedStatus === 'ok' || (d.Count > 0 && d.Ready === d.Count) ? '已向量化（共享单份向量）' : '未向量化'}
                             </small>
                           </span>
                         </label>
@@ -238,7 +238,7 @@ export function KBDialog({
                     </div>
                   )}
                   <div className="kb-assign-foot">
-                    <small>勾选的文档归入「{kb.Name}」，取消勾选的移回默认知识库</small>
+                    <small>勾选的文档关联到「{kb.Name}」（不影响在其他知识库的归属，共享单份向量）</small>
                     <div className="kb-item-actions">
                       <button type="button" className="outline" onClick={() => setAssigningKB(0)}>
                         取消
