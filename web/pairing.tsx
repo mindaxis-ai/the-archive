@@ -211,7 +211,7 @@ export function PairDialog({
         <h3>在炼丹炉里完成配对</h3>
         <ol>
           <li>打开目标道友的 MCP 设置，填入本机服务地址（令牌留空即可），点击连接。</li>
-          <li>勾选 archive_search 和 archive_read 后保存。若使用技能，也要在技能中放行工具。</li>
+          <li>勾选 archive_list_kbs、archive_search 和 archive_read 后保存。若使用技能，也要在技能中放行工具。</li>
           <li>进入单人会话，批准检索和回读。可用示例《教材送审指南》提问。</li>
         </ol>
         <button

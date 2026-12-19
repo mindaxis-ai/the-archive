@@ -24,7 +24,7 @@ import (
 
 // 构建期可通过 -ldflags "-X main.appVersion=... -X main.appCommit=... -X main.appBuildDate=... -X main.updateRepo=..." 注入。
 var (
-	appVersion   = "0.3.2"
+	appVersion   = "0.4.0"
 	appCommit    = ""
 	appBuildDate = ""
 	updateRepo   = "mindaxis-ai/the-archive"

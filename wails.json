@@ -1,1 +1,1 @@
-{"name":"The Archive","outputfilename":"TheArchive","frontend:dir":".","frontend:build":"npm run build","wailsjsdir":"web","info":{"companyName":"Mindaxis AI","productName":"The Archive","productVersion":"0.3.2"}}
+{"name":"藏经阁","outputfilename":"TheArchive","frontend:dir":".","frontend:build":"npm run build","wailsjsdir":"web","info":{"companyName":"Mindaxis AI","productName":"藏经阁","productVersion":"0.4.0"}}

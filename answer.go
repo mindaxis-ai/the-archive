@@ -33,8 +33,19 @@ func (a *App) AskInKB(q, mode string, kbID, scope int, c Config, generate bool, 
 	ans.Warning = r.Warning
 	ans.Kind = "原文摘录"
 	var texts []string
+	seenParents := map[int]bool{}
 	for _, h := range r.Hits {
-		text := strings.TrimSpace(h.Body)
+		// 父子切分回溯：优先使用父块完整上下文，并按父块去重避免重复送入模型
+		if h.ParentID > 0 {
+			if seenParents[h.ParentID] {
+				continue
+			}
+			seenParents[h.ParentID] = true
+		}
+		text := strings.TrimSpace(h.ParentBody)
+		if text == "" {
+			text = strings.TrimSpace(h.Body)
+		}
 		if strings.HasPrefix(text, "#") && !strings.Contains(text, "\n") {
 			continue
 		}
@@ -64,7 +75,13 @@ func (a *App) AskInKB(q, mode string, kbID, scope int, c Config, generate bool, 
 		var reply struct {
 			Choices []struct{ Message struct{ Content string } }
 		}
-		e = call(ctx, url, c.Token, model, map[string]any{"messages": []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": string(payload)}}}, &reply)
+		chatKey := c.Token
+		if s, err := a.GetSettings(); err == nil {
+			if lp, _, lbase := s.resolveRef(s.LLM); lp != nil && chatURLFromBase(lbase) == url {
+				chatKey = strings.TrimSpace(lp.APIKey)
+			}
+		}
+		e = call(ctx, url, chatKey, model, map[string]any{"messages": []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": string(payload)}}}, &reply)
 		if e == nil && len(reply.Choices) > 0 {
 			s := strings.TrimSpace(reply.Choices[0].Message.Content)
 			s = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "```json"), "```"))

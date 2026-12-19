@@ -83,6 +83,7 @@ func (a *App) migrateKBAndStatus() error {
 		{"chunk_status", "ALTER TABLE docs ADD COLUMN chunk_status TEXT NOT NULL DEFAULT 'ok'"},
 		{"embed_status", "ALTER TABLE docs ADD COLUMN embed_status TEXT NOT NULL DEFAULT 'pending'"},
 		{"last_error", "ALTER TABLE docs ADD COLUMN last_error TEXT NOT NULL DEFAULT ''"},
+		{"parse_engine", fmt.Sprintf("ALTER TABLE docs ADD COLUMN parse_engine TEXT NOT NULL DEFAULT '%s'", engineDefault)},
 	}
 	for _, al := range alters {
 		if !cols[al.col] {
@@ -91,7 +92,42 @@ func (a *App) migrateKBAndStatus() error {
 			}
 		}
 	}
+
+	bcols := map[string]bool{}
+	brows, err := a.db.Query("PRAGMA table_info(blocks)")
+	if err != nil {
+		return err
+	}
+	for brows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := brows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			brows.Close()
+			return err
+		}
+		bcols[name] = true
+	}
+	brows.Close()
+	if err := brows.Err(); err != nil {
+		return err
+	}
+	for _, al := range []struct{ col, sql string }{
+		{"parent_id", "ALTER TABLE blocks ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 0"},
+		{"level", "ALTER TABLE blocks ADD COLUMN level INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if !bcols[al.col] {
+			if _, err := a.db.Exec(al.sql); err != nil {
+				return err
+			}
+		}
+	}
 	if _, err := a.db.Exec(`
+		CREATE TABLE IF NOT EXISTS settings(
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS kb_docs(
 			kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
 			doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
@@ -157,7 +193,7 @@ func (a *App) ListKBs() ([]KnowledgeBase, error) {
 		FROM knowledge_bases kb
 		LEFT JOIN kb_docs kd ON kd.kb_id = kb.id
 		LEFT JOIN docs d ON d.id = kd.doc_id
-		LEFT JOIN blocks b ON b.doc = d.id AND b.ver = d.ver AND d.parse_status='ok' AND d.chunk_status='ok'
+		LEFT JOIN blocks b ON b.doc = d.id AND b.ver = d.ver AND b.level = 0 AND d.parse_status='ok' AND d.chunk_status='ok'
 		GROUP BY kb.id
 		ORDER BY CASE WHEN kb.id=1 THEN 0 ELSE 1 END, kb.id ASC`)
 	if err != nil {
@@ -334,7 +370,7 @@ func (a *App) ImportToKB(kbID int) (Report, error) {
 	}
 	paths, e := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
 		Title:   "添加本地资料",
-		Filters: []runtime.FileFilter{{DisplayName: "文档", Pattern: "*.txt;*.md;*.markdown;*.pdf"}},
+		Filters: []runtime.FileFilter{{DisplayName: "文档与图片", Pattern: "*.txt;*.md;*.markdown;*.pdf;*.png;*.jpg;*.jpeg;*.webp"}},
 	})
 	if e != nil {
 		return Report{}, e

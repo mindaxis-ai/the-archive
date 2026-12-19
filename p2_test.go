@@ -144,7 +144,7 @@ func TestFurnaceClient(t *testing.T) {
 import("testing";"os";"context";"encoding/json";"strings")
 func TestArchiveProbe(t *testing.T){
  ctx:=context.Background();url,key:=os.Getenv("TEST_ARCHIVE_ENDPOINT"),os.Getenv("TEST_ARCHIVE_TOKEN")
- tools,e:=Discover(ctx,url,key);if e!=nil||len(tools)!=2{t.Fatal(tools,e)}
+ tools,e:=Discover(ctx,url,key);if e!=nil||len(tools)!=3{t.Fatal(tools,e)}
  t.Log(tools[0].Name,tools[1].Name)
  data,e:=Call(ctx,url,key,"archive_search",map[string]any{"query":"三审"})
  var out struct{Evidence []map[string]any}

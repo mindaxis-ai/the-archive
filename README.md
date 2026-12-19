@@ -28,7 +28,7 @@ When an AI answers a question about your documents, you need a way to check wher
 ```sh
 npm ci
 ./build.sh
-open "build/bin/The Archive.app"
+open "build/bin/藏经阁.app"
 ```
 
 For first-run steps, model setup (LM Studio / Aliyun Bailian), and Alchemy Furnace MCP pairing, see [Desktop preview · Setup and providers (中文)](docs/quickstart.zh.md).
@@ -38,28 +38,28 @@ For first-run steps, model setup (LM Studio / Aliyun Bailian), and Alchemy Furna
 ```mermaid
 flowchart TB
     subgraph UI["Desktop UI (Wails 2 · React 19 · TypeScript)"]
-        Lib["Library & Reader (Knowledge Bases · All/Grouped · 3-Stage Status)"]
-        QA["Hybrid Search & Grounded Q&A (KB / Doc Scope)"]
-        Cfg["Model Settings · Tokenless Multi-KB MCP · About & Updates"]
+        Lib["Library & Reader (Knowledge Bases Tab · All/Grouped · 3-Stage Status)"]
+        QA["Unified Search & Q&A (KB / Doc Scope)"]
+        Cfg["Multi-Provider Models · Tokenless MCP · About & Updates"]
     end
 
     subgraph Core["Go Core (Wails Bindings)"]
-        Parser["Parser & Chunker (MD / TXT / PDF · Parse/Chunk Status)"]
+        Parser["Fallback Parser (MinerU -> VLM -> Default) & Parent-Child Chunker"]
         Retriever["Hybrid Retrieval (BM25 + sqlite-vec KNN + RRF · Single Vector Copy)"]
-        Answerer["Grounded Q&A & Citation Verifier"]
+        Answerer["Grounded Q&A & Citation Verifier (Parent Context)"]
         MCP["Read-Only MCP Bridge (127.0.0.1 · /mcp & /mcp/<id>)"]
         Updater["Auto-Updater (GitHub Releases + SHA256)"]
     end
 
     subgraph DB["Local Single-File Storage (library.sqlite)"]
-        Docs["knowledge_bases · kb_docs · docs & blocks"]
-        FTS["words (SQLite FTS5 BM25)"]
+        Docs["knowledge_bases · kb_docs · docs & parent/child blocks"]
+        FTS["words (SQLite FTS5 BM25 on Child Chunks)"]
         Vec["vec0 (sqlite-vec Cosine KNN · 1 Copy per Doc)"]
     end
 
     subgraph Ext["Optional External Integrations (Off by Default)"]
-        Models["LM Studio / Aliyun Bailian (Embed · Rerank · Chat)"]
-        Furnace["Alchemy Furnace (archive_search · archive_read)"]
+        Models["Multi-Provider / Multi-Machine (Embed · LLM · VLM · Rerank · MinerU)"]
+        Furnace["Alchemy Furnace (archive_list_kbs · archive_search · archive_read)"]
         GH["GitHub Releases"]
     end
 
@@ -84,7 +84,7 @@ flowchart TB
 
 ## Project status
 
-The desktop preview runs as a local Wails 2 app backed by a single SQLite database (`library.sqlite`) with **SQLite FTS5** full-text search and **sqlite-vec** embedded vector KNN indexing. It supports many-to-many knowledge base organization (all/grouped document views), three-stage document pipeline status (parse/chunk/embed) with single shared vector copies and duplicate-vectorization guards, hybrid retrieval, versioned source navigation, grounded Q&A with citations, token-free local multi-KB MCP sharing (with saved `/mcp/<id>` presets), and an About panel with GitHub Releases auto-updates. External models and MCP sharing are off by default.
+The desktop preview runs as a local Wails 2 app backed by a single SQLite database (`library.sqlite`) with **SQLite FTS5** full-text search and **sqlite-vec** embedded vector KNN indexing. It supports a dedicated Knowledge Base tab (many-to-many organization, all/grouped views), automatic parse fallback (**MinerU → VLM → default offline parser**), **parent-child chunking**, three-stage document pipeline status with single shared vector copies, multi-provider/multi-machine model routing, token-free local MCP sharing (`archive_list_kbs`, `archive_search`, `archive_read` with strict `kb_ids` scoping — see [MCP Spec (中文)](docs/mcp.zh.md)), and GitHub Releases auto-updates. External models and MCP sharing are off by default.
 
 ## Related projects
 

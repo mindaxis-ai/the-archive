@@ -28,7 +28,7 @@ AI 根据你的资料回答问题时，读者需要知道答案来自哪个文�
 ```sh
 npm ci
 ./build.sh
-open "build/bin/The Archive.app"
+open "build/bin/藏经阁.app"
 ```
 
 完整的首次运行引导、模型接入（LM Studio / 阿里云百炼）与炼丹炉 MCP 配对说明，请参阅 [桌面体验版 · 启动与模型接入](docs/quickstart.zh.md)。
@@ -38,28 +38,28 @@ open "build/bin/The Archive.app"
 ```mermaid
 flowchart TB
     subgraph UI["桌面前端 (Wails 2 · React 19 · TypeScript)"]
-        Lib["我的藏书与阅读器 (知识库 · 全部/分组 · 三阶段状态)"]
-        QA["混合检索与带出处知识问答 (按知识库/文档)"]
-        Cfg["模型连接 · 无令牌多知识库 MCP · 关于与更新"]
+        Lib["我的藏书与知识库 Tab (全部/分组 · 三阶段状态)"]
+        QA["检索与问答 (按知识库/文档范围)"]
+        Cfg["多供应商模型配置 · 无令牌 MCP · 关于与更新"]
     end
 
     subgraph Core["Go 核心引擎 (Wails Bindings)"]
-        Parser["文档解析与分段 (MD / TXT / PDF · 解析/切块状态)"]
+        Parser["三级降级解析 (MinerU -> VLM -> 默认) 与父子切分"]
         Retriever["混合检索 (BM25 + sqlite-vec KNN + RRF · 单份向量)"]
-        Answerer["证据问答与逐字引文校验"]
+        Answerer["证据问答与逐字引文校验 (父块上下文)"]
         MCP["本机只读 MCP 服务 (127.0.0.1 · /mcp 与 /mcp/<id>)"]
         Updater["版本检查与自动更新 (GitHub Releases + SHA256)"]
     end
 
     subgraph DB["单文件本地存储 (library.sqlite)"]
-        Docs["knowledge_bases · kb_docs · docs & blocks"]
-        FTS["words (SQLite FTS5 全文检索)"]
+        Docs["knowledge_bases · kb_docs · docs & 父子 blocks"]
+        FTS["words (SQLite FTS5 子块全文检索)"]
         Vec["vec0 (sqlite-vec 嵌入式余弦向量 · 每文档单份)"]
     end
 
     subgraph Ext["可选外部连接 (默认关闭)"]
-        Models["LM Studio / 阿里云百炼 (向量 · 重排 · 问答)"]
-        Furnace["炼丹炉 (archive_search · archive_read)"]
+        Models["多供应商 / 跨机器模型 (Embed · LLM · VLM · Rerank · MinerU)"]
+        Furnace["炼丹炉 (archive_list_kbs · archive_search · archive_read)"]
         GH["GitHub Releases"]
     end
 
@@ -84,7 +84,7 @@ flowchart TB
 
 ## 项目状态
 
-桌面体验版基于 Wails 2 与单文件本地数据库（`library.sqlite`），内置 **SQLite FTS5** 全文检索与 **sqlite-vec** 嵌入式向量检索，已支持单文档多知识库关联（文档「全部 / 分组」视图）、文档三阶段处理状态（解析 / 切块 / 向量化）与单份向量防重复建库、混合检索与引用定位、带出处的知识问答、无令牌本机多知识库 MCP 接入（支持保存多个独立 `/mcp/<id>` 端点），以及「关于」面板与 GitHub Releases 自动更新。外部模型与共享默认关闭。
+桌面体验版基于 Wails 2 与单文件本地数据库（`library.sqlite`），内置 **SQLite FTS5** 全文检索与 **sqlite-vec** 嵌入式向量检索，已支持独立「知识库」Tab（单文档多知识库关联、全部/分组视图）、三级自动降级解析（**MinerU → VLM → 默认离线解析**）、**父子切分**、文档三阶段状态与单份向量防重复建库、多供应商跨机器模型路由、无令牌本机 MCP 服务（`archive_list_kbs` / `archive_search` / `archive_read`，支持 `kb_ids` 多知识库定向检索与严格权限边界，详见 [MCP 接口文档与验收基线](docs/mcp.zh.md)），以及 GitHub Releases 自动更新。外部模型与共享默认关闭。
 
 ## 相关项目
 

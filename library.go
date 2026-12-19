@@ -33,6 +33,7 @@ type Document struct {
 	KBIDs                     []int
 	KBNames                   []string
 	Name, Kind, Date, Note    string
+	ParseEngine               string
 	ParseStatus               string
 	ChunkStatus               string
 	EmbedStatus               string
@@ -40,7 +41,8 @@ type Document struct {
 }
 type Block struct {
 	ID, Doc, Version, Seq, Page, Line int
-	Title, Section, Body              string
+	ParentID                          int
+	Title, Section, Body, ParentBody  string
 }
 type Report struct{ Names, Errors []string }
 
@@ -79,11 +81,11 @@ func (a *App) List(cfg Config) ([]Document, error) {
 		return nil, e
 	}
 	rows, e := a.db.Query(`
-		SELECT d.id, d.ver, d.name, d.updated, d.note,
+		SELECT d.id, d.ver, d.name, d.updated, d.note, d.parse_engine,
 			d.parse_status, d.chunk_status, d.embed_status, d.last_error,
 			count(b.id), count(v.block)
 		FROM docs d
-		LEFT JOIN blocks b ON d.id = b.doc AND d.ver = b.ver AND d.ver > 0
+		LEFT JOIN blocks b ON d.id = b.doc AND d.ver = b.ver AND d.ver > 0 AND b.level = 0
 		LEFT JOIN vectors v ON v.block = b.id AND v.model = ?
 		GROUP BY d.id
 		ORDER BY d.updated DESC, d.id DESC`, cfg.key())
@@ -95,7 +97,7 @@ func (a *App) List(cfg Config) ([]Document, error) {
 	for rows.Next() {
 		var d Document
 		if e = rows.Scan(
-			&d.ID, &d.Version, &d.Name, &d.Date, &d.Note,
+			&d.ID, &d.Version, &d.Name, &d.Date, &d.Note, &d.ParseEngine,
 			&d.ParseStatus, &d.ChunkStatus, &d.EmbedStatus, &d.LastError,
 			&d.Count, &d.Ready,
 		); e != nil {
@@ -197,15 +199,25 @@ func (a *App) storeInKB(kbID int, path string, data []byte) error {
 		}
 		return nil
 	}
-	text, isPDF, err := extractText(name, data)
+	settings, _ := a.GetSettings()
+	parseCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	text, isPDF, engine, engineNote, err := parseWithFallback(parseCtx, name, data, settings)
 	if err != nil {
 		a.recordDocFailure(kbID, path, statusFailed, statusPending, err.Error())
 		return err
 	}
-	chunks, note, err := chunkText(text, isPDF)
+	parentGroups, note, err := chunkParentChild(text, isPDF)
 	if err != nil {
 		a.recordDocFailure(kbID, path, statusOK, statusFailed, err.Error())
 		return err
+	}
+	if engineNote != "" {
+		if note != "" {
+			note = engineNote + "；" + note
+		} else {
+			note = engineNote
+		}
 	}
 	tx, err := a.db.Begin()
 	if err != nil {
@@ -216,9 +228,9 @@ func (a *App) storeInKB(kbID int, path string, data []byte) error {
 	now := time.Now().Format("2006-01-02 15:04:05")
 	if id == 0 {
 		res, e := tx.Exec(
-			`INSERT INTO docs(path,name,hash,ver,updated,note,kb_id,parse_status,chunk_status,embed_status,last_error)
-			 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-			path, name, hash, ver, now, note, kbID, statusOK, statusOK, statusPending, "",
+			`INSERT INTO docs(path,name,hash,ver,updated,note,kb_id,parse_engine,parse_status,chunk_status,embed_status,last_error)
+			 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+			path, name, hash, ver, now, note, kbID, engine, statusOK, statusOK, statusPending, "",
 		)
 		if e != nil {
 			return e
@@ -229,8 +241,8 @@ func (a *App) storeInKB(kbID int, path string, data []byte) error {
 		}
 		id = int(n)
 	} else if _, err = tx.Exec(
-		`UPDATE docs SET hash=?,ver=?,updated=?,note=?,parse_status=?,chunk_status=?,embed_status=?,last_error=? WHERE id=?`,
-		hash, ver, now, note, statusOK, statusOK, statusPending, "", id,
+		`UPDATE docs SET hash=?,ver=?,updated=?,note=?,parse_engine=?,parse_status=?,chunk_status=?,embed_status=?,last_error=? WHERE id=?`,
+		hash, ver, now, note, engine, statusOK, statusOK, statusPending, "", id,
 	); err != nil {
 		return err
 	}
@@ -239,17 +251,35 @@ func (a *App) storeInKB(kbID int, path string, data []byte) error {
 			return err
 		}
 	}
-	for i, c := range chunks {
-		res, e := tx.Exec("INSERT INTO blocks(doc,ver,seq,page,line,heading,body) VALUES(?,?,?,?,?,?,?)", id, ver, i+1, c.Page, c.Line, c.Section, c.Body)
+	childSeq := 0
+	for pIdx, pg := range parentGroups {
+		pRes, e := tx.Exec(
+			"INSERT INTO blocks(doc,ver,seq,page,line,heading,body,parent_id,level) VALUES(?,?,?,?,?,?,?,0,1)",
+			id, ver, pIdx+1, pg.Parent.Page, pg.Parent.Line, pg.Parent.Section, pg.Parent.Body,
+		)
 		if e != nil {
 			return e
 		}
-		n, e := res.LastInsertId()
+		parentID, e := pRes.LastInsertId()
 		if e != nil {
 			return e
 		}
-		if _, e = tx.Exec("INSERT INTO words(rowid,title,body) VALUES(?,?,?)", n, tokens(name+" "+c.Section), tokens(c.Body)); e != nil {
-			return e
+		for _, c := range pg.Children {
+			childSeq++
+			res, e := tx.Exec(
+				"INSERT INTO blocks(doc,ver,seq,page,line,heading,body,parent_id,level) VALUES(?,?,?,?,?,?,?,?,0)",
+				id, ver, childSeq, c.Page, c.Line, c.Section, c.Body, parentID,
+			)
+			if e != nil {
+				return e
+			}
+			n, e := res.LastInsertId()
+			if e != nil {
+				return e
+			}
+			if _, e = tx.Exec("INSERT INTO words(rowid,title,body) VALUES(?,?,?)", n, tokens(name+" "+c.Section), tokens(c.Body)); e != nil {
+				return e
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -392,15 +422,93 @@ func parse(name string, data []byte) ([]Block, string, error) {
 	return chunkText(text, isPDF)
 }
 
-const columns = "b.id,b.doc,b.ver,b.seq,b.page,b.line,d.name,b.heading,b.body"
+type parentGroup struct {
+	Parent   Block
+	Children []Block
+}
+
+// chunkParentChild 执行父子切分：
+//   - 父块（~900 字符）：聚合同一章节/页的相邻段落，保留完整上下文供问答、阅读器与 MCP 使用；
+//   - 子块（~240 字符，重叠 40 字符）：用于 FTS5 全文检索与 sqlite-vec 向量索引，提升召回精度。
+func chunkParentChild(text string, isPDF bool) ([]parentGroup, string, error) {
+	rawParas, note, err := chunkText(text, isPDF)
+	if err != nil {
+		return nil, "", err
+	}
+	const (
+		parentMax = 900
+		childMax  = 240
+		childOver = 40
+	)
+	var groups []parentGroup
+	var cur []Block
+	curLen := 0
+
+	flushParent := func() {
+		if len(cur) == 0 {
+			return
+		}
+		var parts []string
+		for _, p := range cur {
+			parts = append(parts, p.Body)
+		}
+		parent := Block{
+			Section: cur[0].Section,
+			Page:    cur[0].Page,
+			Line:    cur[0].Line,
+			Body:    strings.Join(parts, "\n\n"),
+		}
+		var children []Block
+		for _, p := range cur {
+			runes := []rune(strings.TrimSpace(p.Body))
+			if len(runes) <= childMax {
+				children = append(children, p)
+				continue
+			}
+			line := p.Line
+			for len(runes) > 0 {
+				n := min(len(runes), childMax)
+				c := Block{
+					Section: p.Section,
+					Page:    p.Page,
+					Line:    line,
+					Body:    string(runes[:n]),
+				}
+				children = append(children, c)
+				if n == len(runes) {
+					break
+				}
+				step := n - childOver
+				line += strings.Count(string(runes[:step]), "\n")
+				runes = runes[step:]
+			}
+		}
+		groups = append(groups, parentGroup{Parent: parent, Children: children})
+		cur = nil
+		curLen = 0
+	}
+
+	for _, para := range rawParas {
+		paraLen := len([]rune(para.Body))
+		if len(cur) > 0 && (cur[0].Section != para.Section || cur[0].Page != para.Page || curLen+paraLen > parentMax) {
+			flushParent()
+		}
+		cur = append(cur, para)
+		curLen += paraLen
+	}
+	flushParent()
+	return groups, note, nil
+}
+
+const columns = "b.id,b.doc,b.ver,b.seq,b.page,b.line,b.parent_id,d.name,b.heading,b.body"
 
 type scanner interface{ Scan(...any) error }
 
 func readBlock(s scanner, b *Block, rest ...any) error {
-	return s.Scan(append([]any{&b.ID, &b.Doc, &b.Version, &b.Seq, &b.Page, &b.Line, &b.Title, &b.Section, &b.Body}, rest...)...)
+	return s.Scan(append([]any{&b.ID, &b.Doc, &b.Version, &b.Seq, &b.Page, &b.Line, &b.ParentID, &b.Title, &b.Section, &b.Body}, rest...)...)
 }
 func (a *App) Read(id, version int) ([]Block, error) {
-	rows, e := a.db.Query("SELECT "+columns+" FROM blocks b JOIN docs d ON d.id=b.doc WHERE doc=? AND b.ver=CASE WHEN ?=0 THEN d.ver ELSE ? END ORDER BY seq", id, version, version)
+	rows, e := a.db.Query("SELECT "+columns+" FROM blocks b JOIN docs d ON d.id=b.doc WHERE doc=? AND b.level=0 AND b.ver=CASE WHEN ?=0 THEN d.ver ELSE ? END ORDER BY seq", id, version, version)
 	if e != nil {
 		return nil, e
 	}
@@ -414,4 +522,26 @@ func (a *App) Read(id, version int) ([]Block, error) {
 		blocks = append(blocks, b)
 	}
 	return blocks, rows.Err()
+}
+
+func (a *App) populateParentBodies(hits []Hit) {
+	cache := map[int]string{}
+	for i := range hits {
+		pid := hits[i].ParentID
+		if pid <= 0 {
+			hits[i].ParentBody = hits[i].Body
+			continue
+		}
+		if body, ok := cache[pid]; ok {
+			hits[i].ParentBody = body
+			continue
+		}
+		var body string
+		if err := a.db.QueryRow("SELECT body FROM blocks WHERE id=?", pid).Scan(&body); err == nil && body != "" {
+			cache[pid] = body
+			hits[i].ParentBody = body
+		} else {
+			hits[i].ParentBody = hits[i].Body
+		}
+	}
 }

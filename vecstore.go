@@ -276,7 +276,7 @@ func (a *App) searchVecKNNInKBs(ctx context.Context, modelKey string, kbIDs []in
 			) knn
 			JOIN blocks b ON b.id = knn.block_id
 			JOIN docs d ON d.id = b.doc AND d.ver = b.ver
-			WHERE d.parse_status='ok' AND d.chunk_status='ok'%s
+			WHERE b.level=0 AND d.parse_status='ok' AND d.chunk_status='ok'%s
 			ORDER BY knn.distance ASC, b.id ASC
 			LIMIT ?`, columns, tbl, kbClause)
 		args = append([]any{qBlob, k}, kbArgs...)
@@ -291,7 +291,7 @@ func (a *App) searchVecKNNInKBs(ctx context.Context, modelKey string, kbIDs []in
 			) knn
 			JOIN blocks b ON b.id = knn.block_id
 			JOIN docs d ON d.id = b.doc AND d.ver = b.ver
-			WHERE d.parse_status='ok' AND d.chunk_status='ok'%s
+			WHERE b.level=0 AND d.parse_status='ok' AND d.chunk_status='ok'%s
 			ORDER BY knn.distance ASC, b.id ASC
 			LIMIT ?`, columns, tbl, kbClause)
 		args = append([]any{scope, qBlob, limit}, kbArgs...)

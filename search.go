@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -37,14 +36,20 @@ func endpointOK(endpoint, key string) error {
 		return errors.New("无效的接口地址")
 	}
 	host := u.Hostname()
+	if host == "" {
+		return errors.New("无效的接口地址")
+	}
 	ip := net.ParseIP(host)
 	if ip != nil && (ip.IsPrivate() || ip.IsLoopback()) && (u.Scheme == "http" || u.Scheme == "https") {
 		return nil
 	}
-	if u.Scheme == "https" && regexp.MustCompile("^[a-zA-Z0-9_-]+[.]cn-beijing[.]maas[.]aliyuncs[.]com$").MatchString(host) && !strings.HasPrefix(host, "token-plan.") && key != "" {
+	if host == "localhost" && (u.Scheme == "http" || u.Scheme == "https") {
 		return nil
 	}
-	return errors.New("请核对百炼北京工作空间 ID 和普通 Key，或使用 LM Studio 的本机 / 内网 IP")
+	if u.Scheme == "https" && !strings.HasPrefix(host, "token-plan.") {
+		return nil
+	}
+	return errors.New("远端供应商请使用 https:// 接口地址，本机/内网支持 http://")
 }
 func call(ctx context.Context, endpoint, key, model string, body map[string]any, dest any) error {
 	if e := endpointOK(endpoint, key); e != nil {
@@ -225,10 +230,10 @@ func (a *App) lexical(q string, kbIDs []int, scope int) ([]Hit, error) {
 		return nil, nil
 	}
 	kbClause, kbArgs := kbFilterSQL(kbIDs)
-	where := " FROM words JOIN blocks b ON words.rowid=b.id JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE d.parse_status='ok' AND d.chunk_status='ok' AND words MATCH ? AND (?=0 OR b.doc=?)" + kbClause + " ORDER BY bm25(words,2,1),b.id LIMIT 40"
+	where := " FROM words JOIN blocks b ON words.rowid=b.id JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE b.level=0 AND d.parse_status='ok' AND d.chunk_status='ok' AND words MATCH ? AND (?=0 OR b.doc=?)" + kbClause + " ORDER BY bm25(words,2,1),b.id LIMIT 40"
 	args := append([]any{strings.Join(keys, " OR "), scope, scope}, kbArgs...)
 	if len([]rune(q)) == 1 {
-		where = " FROM blocks b JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE d.parse_status='ok' AND d.chunk_status='ok' AND instr(b.body,?)>0 AND (?=0 OR b.doc=?)" + kbClause + " ORDER BY b.id LIMIT 40"
+		where = " FROM blocks b JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE b.level=0 AND d.parse_status='ok' AND d.chunk_status='ok' AND instr(b.body,?)>0 AND (?=0 OR b.doc=?)" + kbClause + " ORDER BY b.id LIMIT 40"
 		args[0] = q
 	}
 	rows, e := a.db.Query("SELECT "+columns+where, args...)
@@ -391,6 +396,7 @@ func (a *App) searchScoped(q, mode string, kbIDs []int, scope int, c Config) (Re
 		}
 	}
 	r.Hits = hits[:min(8, len(hits))]
+	a.populateParentBodies(r.Hits)
 	return r, nil
 }
 
@@ -406,17 +412,13 @@ func (a *App) Models(base, key string) ([]string, error) {
 	if err := endpointOK(endpoint, key); err != nil {
 		return nil, err
 	}
-	u, _ := url.Parse(endpoint)
-	if net.ParseIP(u.Hostname()) == nil {
-		return nil, errors.New("仅支持 LM Studio 的模型列表")
-	}
 	req, _ := http.NewRequest("GET", endpoint, nil)
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, e := client.Do(req)
 	if e != nil {
-		return nil, errors.New("无法连接，请检查 IP、端口和 LM Studio 服务")
+		return nil, errors.New("无法连接，请检查地址与网络")
 	}
 	defer resp.Body.Close()
 	var data struct{ Data []struct{ ID string } }
@@ -450,7 +452,7 @@ func chars(s string) map[rune]float64 {
 func (a *App) characters(q string, kbIDs []int, scope int) ([]Hit, error) {
 	kbClause, kbArgs := kbFilterSQL(kbIDs)
 	args := append([]any{scope, scope}, kbArgs...)
-	rows, e := a.db.Query("SELECT "+columns+" FROM blocks b JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE d.parse_status='ok' AND d.chunk_status='ok' AND (?=0 OR b.doc=?)"+kbClause+" ORDER BY b.id", args...)
+	rows, e := a.db.Query("SELECT "+columns+" FROM blocks b JOIN docs d ON d.id=b.doc AND d.ver=b.ver WHERE b.level=0 AND d.parse_status='ok' AND d.chunk_status='ok' AND (?=0 OR b.doc=?)"+kbClause+" ORDER BY b.id", args...)
 	if e != nil {
 		return nil, e
 	}
